@@ -14,32 +14,36 @@ CI service.
 For standalone use, download the archive for your platform from
 [GitHub Releases](https://github.com/backmatter/pqty/releases):
 
-1. Download the `.tar.gz` or `.zip` archive and its adjacent `.sha256` file.
-2. Verify the archive against that SHA-256 file.
+1. Download the `.tar.gz` or `.zip` archive for your platform and the release's
+   `SHA256SUMS` file, which lists the SHA-256 of every archive.
+2. Verify the archive against `SHA256SUMS`.
 3. Extract it and place its directory, or the executables, on your `PATH`.
 4. Run `pqty --version`.
 
 The archive includes `pqty` and `pqty-fls`, the adapter for TeX `.fls`
 recorder files.
 
-On Linux, run this in the directory containing the downloaded files:
+On Linux, run this in the directory containing the downloaded files. It checks
+the archive you downloaded and skips the ones you did not:
 
 ```sh
-sha256sum -c pqty-*.tar.gz.sha256
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 On macOS:
 
 ```sh
-shasum -a 256 -c pqty-*.tar.gz.sha256
+shasum -a 256 --ignore-missing -c SHA256SUMS
 ```
 
-On Windows, compare the output of:
+Both print `<archive>: OK` when the archive matches.
+
+On Windows, the two lines printed by this must show the same hash:
 
 ```powershell
 $archive = Get-ChildItem .\pqty-*.zip | Select-Object -First 1
-Get-FileHash $archive.FullName -Algorithm SHA256
-Get-Content "$($archive.FullName).sha256"
+(Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLower()
+Select-String -Path .\SHA256SUMS -Pattern $archive.Name -SimpleMatch
 ```
 
 To build from source instead, install Git and Rust, then run:
