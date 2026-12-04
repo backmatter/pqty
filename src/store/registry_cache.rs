@@ -1,8 +1,7 @@
 use crate::store::archive::decompress_xz_bounded;
 use crate::store::container::{duration_millis, read_bounded_download};
 use crate::store::http::{
-    HttpGetOutcome, get_with_safe_redirects, read_file_bounded, response_header,
-    validate_remote_url,
+    HttpGetOutcome, get_with_retry, read_file_bounded, response_header, validate_remote_url,
 };
 use crate::store::{MetadataCachePolicy, RegistryRequest};
 
@@ -335,7 +334,16 @@ pub(crate) fn fetch_tlpdb(
                 .and_then(|metadata| metadata.last_modified.as_deref())
         })
         .flatten();
-    let response = match get_with_safe_redirects(url, allow_insecure, etag, last_modified)? {
+    // The size is known only once the host answers, so report the wait first.
+    let response = match get_with_retry(url, allow_insecure, etag, last_modified, |attempt| {
+        progress::download_start(
+            progress::DownloadCategory::Registry,
+            "texlive.tlpdb",
+            url,
+            attempt,
+            None,
+        );
+    })? {
         HttpGetOutcome::NotModified => {
             verify_cached_tlpdb(url, &cache_path, &metadata_path)?;
             return Ok(cache_path);
@@ -356,13 +364,6 @@ pub(crate) fn fetch_tlpdb(
         0,
         content_length,
         content_length.map(|_| 0),
-    );
-    progress::download_start(
-        progress::DownloadCategory::Registry,
-        "texlive.tlpdb",
-        url,
-        1,
-        content_length,
     );
     let etag = response_header(&response, &ureq::http::header::ETAG).map(ToString::to_string);
     let last_modified =
@@ -434,6 +435,71 @@ mod tests {
     use std::path::PathBuf;
 
     use super::default_cache_dir_from;
+    use crate::store::MetadataCachePolicy;
+
+    /// Answer each connection with the next canned response.
+    fn serve(responses: Vec<&'static [u8]>) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = std::thread::spawn(move || {
+            let count = responses.len();
+            for response in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 4096];
+                assert!(socket.read(&mut request).unwrap() > 0);
+                socket.write_all(response).unwrap();
+            }
+            count
+        });
+        (format!("http://{address}/tlnet/tlpkg/texlive.tlpdb"), task)
+    }
+
+    #[test]
+    fn registry_metadata_retries_a_transient_failure_of_the_package_host() {
+        let root = crate::tests::temporary_test_root("registry-retry");
+        let (url, task) = serve(vec![
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nname cm\n\n",
+        ]);
+        let cached =
+            super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
+        assert_eq!(task.join().unwrap(), 2);
+        assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn registry_metadata_gives_up_after_three_attempts_and_names_the_url() {
+        let root = crate::tests::temporary_test_root("registry-retry-limit");
+        let unavailable: &[u8] =
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (url, task) = serve(vec![unavailable; 3]);
+        let error = super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(task.join().unwrap(), 3);
+        assert!(error.contains("after 3 attempt(s)"), "{error}");
+        assert!(
+            error.contains(&format!("fetch {url}: HTTP status 503")),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn registry_metadata_does_not_retry_a_permanent_failure() {
+        let root = crate::tests::temporary_test_root("registry-terminal");
+        let (url, task) = serve(vec![
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let error = super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(task.join().unwrap(), 1);
+        assert!(error.contains("HTTP status 404"), "{error}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn windows_cache_uses_local_app_data_without_home() {

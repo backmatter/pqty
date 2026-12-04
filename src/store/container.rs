@@ -1,7 +1,7 @@
 use crate::store::DOWNLOAD_PROGRESS_INTERVAL;
 use crate::store::archive::{container_expanded_limit, extract_required_container};
 use crate::store::http::{
-    DEFAULT_TLNET_CONTAINER_FALLBACKS, FetchFailure, HttpGetOutcome,
+    DEFAULT_TLNET_CONTAINER_FALLBACKS, FetchFailure, HttpGetOutcome, RETRY_BACKOFF,
     get_with_safe_redirects_classified, response_header, transient_io, validate_remote_url,
 };
 
@@ -137,9 +137,9 @@ fn fetch_container_from_candidates(
     allow_insecure: bool,
     cache_path: &Path,
 ) -> Result<(), PqtyError> {
-    // Three attempts per source, with a bounded 250ms/1s backoff. Retry only
-    // classified transport failures; policy/integrity/local-I/O errors stop here.
-    let backoff = [Duration::from_millis(250), Duration::from_secs(1)];
+    // Three attempts per source, with a bounded backoff. Retry only classified
+    // transport failures; policy/integrity/local-I/O errors stop here.
+    let backoff = RETRY_BACKOFF;
     let mut errors = Vec::new();
     let mut attempt = 0;
     for candidate in urls {

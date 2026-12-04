@@ -30,6 +30,13 @@ fn http_agent() -> &'static ureq::Agent {
 }
 
 const MAX_HTTP_REDIRECTS: usize = 5;
+
+/// The waits between the three attempts a request to a package host gets. A
+/// slow or briefly unavailable host is retried; a permanent answer is not.
+pub(super) const RETRY_BACKOFF: [std::time::Duration; 2] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_secs(1),
+];
 pub(super) const DEFAULT_TLNET_CONTAINER_FALLBACKS: &[&str] = &[
     "https://ftp.fau.de/ctan/systems/texlive/tlnet",
     "https://ctan.math.illinois.edu/systems/texlive/tlnet",
@@ -108,16 +115,6 @@ pub(super) fn safe_redirect_target(
     Ok(next)
 }
 
-pub(super) fn get_with_safe_redirects(
-    url: &str,
-    allow_insecure: bool,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-) -> Result<HttpGetOutcome, PqtyError> {
-    get_with_safe_redirects_classified(url, allow_insecure, etag, last_modified)
-        .map_err(|failure| failure.error)
-}
-
 #[derive(Debug)]
 pub(super) struct FetchFailure {
     pub(super) error: PqtyError,
@@ -165,6 +162,35 @@ fn transient_http(error: &ureq::Error) -> bool {
         ureq::Error::StatusCode(status) => matches!(*status, 408 | 429 | 500 | 502 | 503 | 504),
         _ => false, // TLS, URI, protocol, redirect and policy failures are terminal.
     }
+}
+
+/// Fetch `url`, following only safe redirects, and retry a transient connection,
+/// timeout or server failure with [`RETRY_BACKOFF`]. `before_attempt` runs
+/// before each attempt, numbered from 1, so callers can report the wait.
+pub(super) fn get_with_retry(
+    url: &str,
+    allow_insecure: bool,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    mut before_attempt: impl FnMut(usize),
+) -> Result<HttpGetOutcome, PqtyError> {
+    let mut errors = Vec::new();
+    for attempt in 1..=RETRY_BACKOFF.len() + 1 {
+        before_attempt(attempt);
+        match get_with_safe_redirects_classified(url, allow_insecure, etag, last_modified) {
+            Ok(outcome) => return Ok(outcome),
+            Err(failure) if !failure.retryable => return Err(failure.error),
+            Err(failure) => errors.push(failure.error.to_string()),
+        }
+        if let Some(delay) = RETRY_BACKOFF.get(attempt - 1) {
+            std::thread::sleep(*delay);
+        }
+    }
+    Err(PqtyError::Usage(format!(
+        "the package host did not answer after {} attempt(s):\n  {}",
+        errors.len(),
+        errors.join("\n  ")
+    )))
 }
 
 pub(super) fn get_with_safe_redirects_classified(
@@ -315,6 +341,15 @@ mod tests {
         assert!(!local_failure.retryable);
     }
 
+    #[test]
+    fn a_slow_package_host_gets_a_minute_to_accept_the_connection() {
+        // texlive.info has taken up to 35 s to finish a TLS handshake.
+        assert_eq!(
+            http_agent().config().timeouts().connect,
+            Some(std::time::Duration::from_secs(60))
+        );
+    }
+
     use super::*;
     use std::{
         io::{BufRead, BufReader, Write},
@@ -364,7 +399,7 @@ mod tests {
         });
         for _ in 0..2 {
             let HttpGetOutcome::Response(response) =
-                get_with_safe_redirects(&url, true, None, None).unwrap()
+                get_with_retry(&url, true, None, None, |_| {}).unwrap()
             else {
                 panic!("expected response")
             };

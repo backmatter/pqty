@@ -200,10 +200,10 @@ fn emit_human(event: &ProgressEvent<'_>) {
             bytes_total,
             ..
         } => {
-            let retry = if *attempt == 1 { "" } else { "retrying " };
-            let size =
-                bytes_total.map_or_else(String::new, |bytes| format!(" ({})", human_bytes(bytes)));
-            eprintln!("pqty: {retry}fetching {item}{size} from {url}");
+            eprintln!(
+                "pqty: {}",
+                human_start_message(item, url, *attempt, *bytes_total)
+            );
         }
         ProgressEvent::Progress {
             item,
@@ -251,6 +251,22 @@ fn emit_human(event: &ProgressEvent<'_>) {
         }
         ProgressEvent::Progress { .. } => {}
     }
+}
+
+/// A request is sent before anything arrives, and a slow package host can
+/// take many seconds to answer, so say who is being waited for.
+fn human_start_message(item: &str, url: &str, attempt: usize, bytes_total: Option<u64>) -> String {
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| url.to_string());
+    let size = bytes_total.map_or_else(String::new, |bytes| format!(" ({})", human_bytes(bytes)));
+    let retry = if attempt == 1 {
+        String::new()
+    } else {
+        format!(" (attempt {attempt})")
+    };
+    format!("waiting for package host {host} to send {item}{size}{retry}")
 }
 
 const fn category_label(category: DownloadCategory) -> &'static str {
@@ -328,7 +344,30 @@ fn human_duration(millis: u64) -> String {
 mod tests {
     use crate::progress::{
         DownloadCategory, PROGRESS_SCHEMA, ProgressEvent, category_label, human_plan_message,
+        human_start_message,
     };
+
+    #[test]
+    fn a_started_request_says_which_package_host_it_waits_for() {
+        assert_eq!(
+            human_start_message(
+                "texlive.tlpdb",
+                "https://texlive.info/tlnet-archive/2026/07/26/tlnet/tlpkg/texlive.tlpdb.xz",
+                1,
+                None
+            ),
+            "waiting for package host texlive.info to send texlive.tlpdb"
+        );
+        assert_eq!(
+            human_start_message(
+                "cm",
+                "https://texlive.info/tlnet-archive/2026/07/26/tlnet/archive/cm.tar.xz",
+                2,
+                Some(2048)
+            ),
+            "waiting for package host texlive.info to send cm (2.0 KiB) (attempt 2)"
+        );
+    }
 
     #[test]
     fn progress_events_are_closed_versioned_json_lines() {

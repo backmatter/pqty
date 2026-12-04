@@ -73,7 +73,8 @@ pub const PROGRESS_SCHEMA: &str = "pqty.progress/v1";
 const DEFAULT_TLNET: &str = "https://mirror.ctan.org/systems/texlive/tlnet";
 /// Historic TeX Live network snapshots, indexed by UTC calendar date.
 const TEXLIVE_ARCHIVE_ROOT: &str = "https://texlive.info/tlnet-archive";
-const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// texlive.info has taken up to 35 s to finish a TLS handshake.
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_mins(1);
 const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_mins(10);
 const MAX_CONTAINER_COMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
