@@ -115,6 +115,13 @@ per-entry processing. A provider manifest is published only after its complete
 required file set and integrity checks succeed; failed providers may leave valid
 unreferenced immutable objects.
 
+After a remote provider is unpacked, a small record under `store/materialized/`
+maps its source checksum and runfile selection to the published provider
+manifest. A later lock that names the same container reuses that manifest
+without downloading or unpacking the container again, as long as the manifest
+still matches its digest and every object it names is present; otherwise the
+provider is unpacked as before.
+
 Temporary files are owned by `tempfile` in the destination filesystem. This
 handles naming, collisions, and cleanup on ordinary errors or stack unwinding.
 Artifact/cache replacement remains explicit and atomic; content-addressed store

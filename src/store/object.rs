@@ -86,6 +86,21 @@ pub(super) fn materialize_provider(
         .package(provider)
         .map(|meta| meta.runfiles.clone())
         .unwrap_or_default();
+    // A remote checksum fixes the container's content, so the store already
+    // holds the result of unpacking it once. Its objects are rehashed again
+    // when a tree is installed or a file is exported.
+    let record = container_checksum
+        .filter(|_| matches!(source, PackageByteSource::Remote { .. }))
+        .map(|checksum| materialization_record_path(store_dir, provider, checksum, &runfiles))
+        .transpose()?;
+    if let Some(record) = &record
+        && let Some(materialized) = reuse_materialization(store_dir, record)?
+    {
+        report.providers += 1;
+        report.files += materialized.files.len();
+        return Ok(materialized);
+    }
+    let missing = report.missing;
     let mut locked_files = Vec::new();
     let mut stored_files = Vec::new();
     let mut expanded_bytes = 0_u64;
@@ -140,12 +155,86 @@ pub(super) fn materialize_provider(
         },
     )?;
     report.providers += 1;
+    if let Some(record) = &record
+        && report.missing == missing
+    {
+        let parent = record.parent().expect("record has a parent");
+        fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+        crate::atomic_write(record, format!("{provider_hex}\n").as_bytes())?;
+    }
     Ok(ProviderMaterialization {
         integrity,
         store_key,
         files: locked_files,
         expanded_bytes,
     })
+}
+
+/// Where the store records which provider manifest one checksummed container
+/// unpacked to.
+fn materialization_record_path(
+    store_dir: &Path,
+    provider: &str,
+    container_checksum: &str,
+    runfiles: &[String],
+) -> Result<PathBuf, PqtyError> {
+    let key = Sha256::digest(serde_json::to_vec(&(
+        provider,
+        container_checksum,
+        runfiles,
+    ))?);
+    Ok(store_dir
+        .join("materialized")
+        .join(format!("{}.txt", hex::encode(key))))
+}
+
+/// The materialization a record points to, when its manifest still matches
+/// its digest and every object it names is in the store.
+fn reuse_materialization(
+    store_dir: &Path,
+    record: &Path,
+) -> Result<Option<ProviderMaterialization>, PqtyError> {
+    let Ok(text) = fs::read_to_string(record) else {
+        return Ok(None);
+    };
+    let provider_hex = text.trim();
+    if provider_hex.len() != 64 || !provider_hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let Ok(manifest) = read_store_manifest(&store_manifest_path(store_dir, provider_hex)) else {
+        return Ok(None);
+    };
+    let provider_digest = provider_manifest_digest(&manifest.files)?;
+    if hex::encode(provider_digest) != provider_hex {
+        return Ok(None);
+    }
+    let mut files = Vec::with_capacity(manifest.files.len());
+    let mut expanded_bytes = 0_u64;
+    for file in manifest.files {
+        let digest = crate::store::install::stored_file_digest(&file.digest)?;
+        let Ok(metadata) = fs::metadata(store_dir.join(&digest[..2]).join(digest)) else {
+            return Ok(None);
+        };
+        expanded_bytes = expanded_bytes.saturating_add(metadata.len());
+        files.push(PreparedFile {
+            kind: resource_kind(&file.tds_path),
+            tds_path: file.tds_path,
+            digest: file.digest,
+            size: metadata.len(),
+        });
+    }
+    if expanded_bytes > MAX_CONTAINER_EXPANDED_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(ProviderMaterialization {
+        integrity: format!("sha256-{}", BASE64.encode(provider_digest)),
+        store_key: format!("sha256:{provider_hex}"),
+        files,
+        expanded_bytes,
+    }))
 }
 
 pub(super) fn validate_closure_resource_limits(

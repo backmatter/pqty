@@ -509,6 +509,65 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_already_in_the_store_is_not_unpacked_again() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("store");
+        let bytes = archive();
+        let (url, task) = server(bytes.clone());
+        let index = registry(&bytes, &url);
+        let cache = root.path().join("containers");
+        let mut source = PackageByteSource::Remote {
+            base_url: url,
+            cache_dir: cache.clone(),
+            offline: false,
+            allow_insecure: true,
+        };
+        let metadata = index.package("demo").unwrap();
+        let materialize = |source: &PackageByteSource| {
+            super::super::object::materialize_provider(
+                &index,
+                "demo",
+                metadata.container_checksum.as_deref(),
+                metadata.container_size,
+                source,
+                &store,
+                &mut MaterializeReport::new(store.clone(), None),
+            )
+        };
+        let first = materialize(&source).unwrap();
+        task.join().unwrap();
+        // Every new lock hydrates its whole closure. Unpacking and rehashing
+        // each cached container again made a cached offline build take
+        // seconds; the store already holds the verified result.
+        fs::remove_dir_all(cache).unwrap();
+        if let PackageByteSource::Remote { offline, .. } = &mut source {
+            *offline = true;
+        }
+        let again = materialize(&source).unwrap();
+        assert_eq!(again.integrity, first.integrity);
+        assert_eq!(again.store_key, first.store_key);
+        assert_eq!(again.expanded_bytes, first.expanded_bytes);
+        assert_eq!(
+            again
+                .files
+                .iter()
+                .map(|file| (&file.tds_path, &file.digest, file.size, &file.kind))
+                .collect::<Vec<_>>(),
+            first
+                .files
+                .iter()
+                .map(|file| (&file.tds_path, &file.digest, file.size, &file.kind))
+                .collect::<Vec<_>>()
+        );
+        // A store object that went missing is not trusted from the record.
+        let digest = first.files[0].digest.strip_prefix("sha256:").unwrap();
+        crate::tests::make_test_tree_writable(&store);
+        fs::remove_file(store.join(&digest[..2]).join(digest)).unwrap();
+        assert!(materialize(&source).is_err());
+        crate::tests::make_test_tree_writable(root.path());
+    }
+
+    #[test]
     fn package_export_rejects_corruption_and_wrong_sizes_before_raw_output() {
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("distribution");
