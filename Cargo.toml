@@ -63,3 +63,11 @@ unsafe_code = "forbid"
 [lints.clippy]
 all = "warn"
 pedantic = "warn"
+
+# Faster dev/test builds: line tables keep panics and backtraces readable,
+# while dropping full debug info shortens links and cuts memory use.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
