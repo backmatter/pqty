@@ -198,6 +198,7 @@ pub(crate) fn build(
     let mut report = BuildReport::default();
     let imported = import_texlive(texlive, snapshot)?;
     let owners = distribution_owners(&imported);
+    let distributed = imported.keys().cloned().collect::<BTreeSet<_>>();
     for (name, release) in imported {
         append_texlive(&mut histories, &name, release)?;
     }
@@ -210,7 +211,20 @@ pub(crate) fn build(
         &mut report,
     )?;
 
-    let document = snapshot_document(&config.id, snapshot, &histories, &newest)?;
+    // TeX Live drops packages, and moves the files of some into others. Two
+    // copies of one file could then mix releases that do not fit together, so
+    // a dropped package stays only in the snapshots that already have it.
+    let present = histories
+        .iter()
+        .filter(|(name, history)| {
+            distributed.contains(*name)
+                || history
+                    .releases
+                    .last()
+                    .is_some_and(|release| release.origin == ReleaseOrigin::Community)
+        })
+        .map(|(name, history)| (name.as_str(), history));
+    let document = snapshot_document(&config.id, snapshot, present, &newest)?;
     document.validate()?;
     report.packages = document.packages.len();
     if let Some((latest, reference)) = previous
@@ -562,6 +576,17 @@ fn import_texlive(
                 extensions: BTreeMap::new(),
             },
         );
+    }
+    // The databases of some days lack these fields for every package.
+    // Publishing one would record a new, nameless release of each.
+    if !releases.is_empty()
+        && releases
+            .values()
+            .all(|release: &Release| release.description.is_empty())
+    {
+        return Err(usage(
+            "the TeX Live database has no package descriptions; import another day",
+        ));
     }
     Ok(releases)
 }
@@ -949,10 +974,10 @@ fn same_content(left: &Release, right: &Release) -> bool {
     normalized(left) == normalized(right)
 }
 
-fn snapshot_document(
+fn snapshot_document<'a>(
     registry: &str,
     snapshot: &str,
-    histories: &BTreeMap<String, PackageHistory>,
+    histories: impl Iterator<Item = (&'a str, &'a PackageHistory)>,
     newest: &BTreeMap<String, u64>,
 ) -> Result<RegistrySnapshot, PqtyError> {
     let mut packages = BTreeMap::new();
@@ -968,7 +993,7 @@ fn snapshot_document(
         let Some(current) = newest.or_else(|| history.current()) else {
             continue;
         };
-        packages.insert(name.clone(), current.clone());
+        packages.insert(name.to_string(), current.clone());
         let others = history
             .releases
             .iter()
@@ -985,7 +1010,7 @@ fn snapshot_document(
             })
             .collect::<Result<BTreeMap<_, _>, PqtyError>>()?;
         if !others.is_empty() {
-            older.insert(name.clone(), others);
+            older.insert(name.to_string(), others);
         }
         if current.origin != ReleaseOrigin::Community {
             continue;

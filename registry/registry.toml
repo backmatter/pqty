@@ -2,5 +2,5 @@
 id = "pqty"
 
 [texlive]
-snapshot = "2026-07-26"
-sha256 = "f62de536a6da5ff49d6e56d9fc0f526da21addcdd59d420b4a4b19b8983e18cf"
+snapshot = "2026-12-18"
+sha256 = "4a287ec6d2482b26dcc3995114f32a2d770cff4b9e6c7c5b4dcdab179c2e7475"

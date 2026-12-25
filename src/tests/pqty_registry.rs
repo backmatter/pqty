@@ -561,6 +561,35 @@ fn an_older_version_added_or_corrected_late_does_not_become_the_default() {
 }
 
 #[test]
+fn a_package_that_texlive_dropped_leaves_new_snapshots_only() {
+    let mut fixture = Fixture::new("registry-dropped");
+    fixture.publish(SNAPSHOT).unwrap();
+    // `base` moved into another package, as l3backend did into l3kernel.
+    fixture.tlpdb.clear();
+    fixture.texlive("kernel", "3", &[("base.sty", "% moved\n")]);
+    fixture.texlive("shared", "2.0", &[("shared.sty", "% original\n")]);
+    fixture.publish("2026-08-01").unwrap();
+    check(&fixture.output()).unwrap();
+
+    let owner = |snapshot| {
+        let index = fixture.client().load(Some(snapshot), &[]).unwrap();
+        let mut lock = scan("\\usepackage{base}\n");
+        resolve(&mut lock, &index);
+        providers(&lock).join(" ")
+    };
+    assert_eq!(owner(SNAPSHOT), "base");
+    assert_eq!(owner("2026-08-01"), "kernel");
+    let newest = fixture.client().open(None).unwrap();
+    assert!(!newest.packages.contains_key("base"));
+    assert!(newest.packages.contains_key("venue"));
+    assert_eq!(fixture.history("base").releases.len(), 1);
+
+    fixture.tlpdb = fixture.tlpdb.replace("shortdesc", "comment");
+    let error = message(fixture.publish("2026-08-02"));
+    assert!(error.contains("no package descriptions"), "{error}");
+}
+
+#[test]
 fn an_interrupted_build_can_be_repeated() {
     let fixture = Fixture::new("registry-interrupted");
     let packages = fixture.output().join("packages");
