@@ -46,6 +46,9 @@
     "install_reuse_matching_tree": {
       "type": "boolean"
     },
+    "registry_index": {
+      "type": "boolean"
+    },
     "languages_schema": {
       "const": "pqty.languages/v1"
     },

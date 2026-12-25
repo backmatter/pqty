@@ -58,8 +58,12 @@ use std::time::Duration;
 
 /// Schema identifier for serialized [`LockFile`] artifacts.
 pub const LOCK_SCHEMA: &str = "pqty.lock/v1";
+/// Schema identifier for locks resolved against a pqty registry snapshot.
+pub const LOCK_SCHEMA_V2: &str = "pqty.lock/v2";
 /// Schema identifier for serialized [`ResolvedEnvironment`] artifacts.
 pub const ENVIRONMENT_SCHEMA: &str = "pqty.env/v1";
+/// Schema identifier for environments projected from a [`LOCK_SCHEMA_V2`] lock.
+pub const ENVIRONMENT_SCHEMA_V2: &str = "pqty.env/v2";
 /// Schema identifier for serialized [`InputTrace`] artifacts.
 pub const TRACE_SCHEMA: &str = "pqty.trace/v1";
 /// Schema identifier for serialized [`TraceReport`] artifacts.
@@ -100,14 +104,14 @@ mod artifact;
 #[cfg(test)]
 use artifact::validation::validate_portable_path;
 pub use artifact::{
-    BibliographyKind, BibliographyRecord, ClassRecord, ConsumerRequirements, ConvergenceReport,
-    ConvergenceStatus, ConvergenceUnresolvedReason, Environment, EnvironmentFile,
-    EnvironmentPackage, EnvironmentRequirements, GraphicRecord, InputKind, InputRecord, InputTrace,
-    LinkMode, Location, LockFile, LockStage, LockedFile, ObservedInput, PackageRecord,
-    PackageSource, PackageSourceKind, Registry, RegistryKind, ResolvedEnvironment, ResolvedPackage,
-    ResourceKind, SourceRecord, TraceMatch, TraceReport, TraceScope, UnresolvedRecord,
-    UnresolvedTraceInput, read_lock, read_trace, validate_lock, validate_materialized_lock,
-    write_lock,
+    Artifact, ArtifactFormat, BibliographyKind, BibliographyRecord, ClassRecord,
+    ConsumerRequirements, ConvergenceReport, ConvergenceStatus, ConvergenceUnresolvedReason,
+    Environment, EnvironmentFile, EnvironmentPackage, EnvironmentRequirements, GraphicRecord,
+    InputKind, InputRecord, InputTrace, LinkMode, Location, LockFile, LockStage, LockedFile,
+    ObservedInput, PackageRecord, PackageSource, PackageSourceKind, Registry, RegistryKind,
+    ResolvedEnvironment, ResolvedPackage, ResourceKind, Selection, SourceRecord, TraceMatch,
+    TraceReport, TraceScope, UnresolvedRecord, UnresolvedTraceInput, read_lock, read_trace,
+    validate_lock, validate_materialized_lock, write_lock,
 };
 pub(crate) use artifact::{
     atomic_write, closure_by_provider, fail_on_unresolved_packages, font_filename_is_case_folded,
@@ -137,11 +141,14 @@ pub(crate) use source::{
 mod registry;
 pub use registry::{
     FONT_MAPS_SCHEMA, FontMapDeclaration, FontMapKind, FontMapManifest, HyphenationDeclaration,
-    IndexPackage, LANGUAGES_SCHEMA, LanguageAttribute, LanguageManifest, PackageRegistry,
-    ResolvedFontMap, ResolvedLanguage, TlpdbIndex, require_languages, require_runtime, resolve,
+    IndexPackage, LANGUAGES_SCHEMA, LanguageAttribute, LanguageManifest, PackageHistory,
+    PackageRegistry, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA, REGISTRY_SNAPSHOT_SCHEMA,
+    RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin, ResolvedFontMap, ResolvedLanguage,
+    SnapshotReference, TlpdbIndex, require_languages, require_runtime, resolve,
 };
 pub(crate) use registry::{
-    has_registry_inputs, locate_tlpdb, normalized_consumer_requirements, resolved_from,
+    PackageRequest, has_registry_inputs, locate_tlpdb, normalized_consumer_requirements,
+    resolved_from,
 };
 
 mod store;
@@ -155,10 +162,10 @@ pub use store::{
 #[cfg(test)]
 use store::{BoundedWriter, take_container_runfile};
 pub(crate) use store::{
-    MetadataCachePolicy, RegistryRequest, add_trace_providers, byte_source, default_store_dir,
-    fetch_tlpdb, install_locked_with_policy, load_convergence_index, load_tlpdb_index,
-    normalize_runfile, read_bounded, tlnet_base_from_tlpdb_url, tree_matches_lock,
-    validate_tlpdb_digest,
+    MetadataCachePolicy, RegistryClient, RegistryLocation, RegistryRequest, add_trace_providers,
+    byte_source, default_store_dir, fetch_cached_tlpdb, fetch_tlpdb, install_locked_with_policy,
+    load_convergence_index, load_tlpdb_index, normalize_runfile, read_bounded,
+    tlnet_base_from_tlpdb_url, tree_matches_lock, validate_tlpdb_digest,
 };
 
 mod convergence;
@@ -166,6 +173,8 @@ pub use convergence::converge_trace;
 pub(crate) use convergence::stable_convergence_report;
 #[cfg(test)]
 use convergence::trace_provider_candidates;
+
+mod publish;
 
 mod cli;
 

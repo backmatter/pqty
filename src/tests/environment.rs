@@ -84,6 +84,7 @@ fn environment_test_lock() -> LockFile {
         inputs: Vec::new(),
         bibliographies: Vec::new(),
         graphics: Vec::new(),
+        selections: Vec::new(),
         closure: vec![ResolvedPackage {
             provider: "foo".to_string(),
             version: "tlrev:1".to_string(),
@@ -93,6 +94,7 @@ fn environment_test_lock() -> LockFile {
                 locator: "foo".to_string(),
                 container_checksum: None,
                 container_size: None,
+                artifacts: Vec::new(),
             },
             satisfies: vec!["foo".to_string()],
             integrity: Some(integrity),

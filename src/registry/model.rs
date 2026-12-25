@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{Registry, normalize_runfile};
+use crate::{Registry, Release, Selection, normalize_runfile};
 
 // Resolver (A-path: TeX Live tlpdb).
 //
@@ -61,6 +61,14 @@ pub trait PackageRegistry {
     fn package(&self, provider: &str) -> Option<&IndexPackage>;
     /// Registry record describing this index, for the lock.
     fn registry(&self) -> Registry;
+    /// Published release behind a provider, when a pqty registry supplies it.
+    fn release(&self, _provider: &str) -> Option<&Release> {
+        None
+    }
+    /// Releases the project selected explicitly from a pqty registry.
+    fn selections(&self) -> &[Selection] {
+        &[]
+    }
 }
 
 /// Parsed metadata for one provider in a package registry.
@@ -107,7 +115,7 @@ impl IndexPackage {
 /// Distribution-root helpers and platform binaries are not TEXMF inputs.
 /// Explicit distribution prefixes identify arbitrary TEXMF subdirectories;
 /// bare paths retain the conventional TDS roots supported by custom indexes.
-pub(super) fn is_texmf_runfile(path: &str) -> bool {
+pub(crate) fn is_texmf_runfile(path: &str) -> bool {
     if let Some(path) = path
         .strip_prefix("RELOC/")
         .or_else(|| path.strip_prefix("texmf-dist/"))

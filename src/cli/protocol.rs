@@ -30,6 +30,9 @@ pub(crate) struct Capabilities {
     pub(crate) package_mirror: bool,
     /// `install --reuse-matching-tree` is available.
     pub(crate) install_reuse_matching_tree: bool,
+    /// `--registry` resolves against pqty registries, producing
+    /// `pqty.lock/v2` and `pqty.env/v2`.
+    pub(crate) registry_index: bool,
 }
 
 impl Capabilities {
@@ -45,6 +48,7 @@ impl Capabilities {
             progress_schema: PROGRESS_SCHEMA.to_string(),
             bundle_schema: crate::BUNDLE_SCHEMA.to_string(),
             install_reuse_matching_tree: true,
+            registry_index: true,
             languages_schema: crate::LANGUAGES_SCHEMA.to_string(),
             file_manifest_schema: crate::FILE_MANIFEST_SCHEMA.to_string(),
             font_maps_schema: crate::FONT_MAPS_SCHEMA.to_string(),

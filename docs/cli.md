@@ -25,6 +25,9 @@ Global options may be written before or after the command.
 | `--no-config` | Ignore `pqty.toml` and use only explicit options and platform defaults. Recommended for process integrations. |
 | `--offline` | Forbid network access. Cached dated registry metadata and package containers may still be used. |
 | `--allow-insecure-registry` | Allow an explicitly selected `http://` registry URL. HTTPS-to-HTTP redirects remain forbidden. |
+| `--registry <URL\|DIR>` | Resolve against a published [pqty registry](registry-format.md). |
+| `--snapshot latest\|YYYY-MM-DD` | Snapshot of that registry. The default is `pqty.toml`, then the newest one. |
+| `--package <NAME[@VERSION]>` | Select a package from that registry. May be repeated; replaces the same package in `pqty.toml`. |
 | `--progress human\|json\|off` | Select progress on stderr. The default is `human`; integrations can negotiate and use `json`. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the installed version. |
@@ -43,6 +46,7 @@ Commands that resolve packages accept one of these choices:
 | `--remote YYYY-MM-DD` | Use the immutable TeX Live archive for that calendar date. This is the recommended reproducible choice. |
 | `--tlpdb <PATH>` | Use a local `texlive.tlpdb`. |
 | `--tlpdb-url <URL>` | Fetch a custom `texlive.tlpdb` or `texlive.tlpdb.xz` URL. This is an expert override. |
+| `--registry <URL\|DIR>` | Use a pqty registry: a TeX Live snapshot together with packages from outside it. |
 
 If no choice or configured default is present, pqty looks for a local TeX Live
 package database. Use only one registry selection per invocation.
@@ -55,6 +59,71 @@ without registry access.
 Custom registry URLs must use HTTPS unless
 `--allow-insecure-registry` is also present. This exception permits transport
 over HTTP; it does not authenticate the registry publisher.
+
+## Using a pqty registry
+
+A [pqty registry](registry-format.md) combines one TeX Live snapshot with
+packages that TeX Live does not ship, such as conference styles. pqty does not
+have a default registry yet, so name one with `--registry` or in `pqty.toml`.
+
+Packages from outside TeX Live are used only when the project selects them. If
+a document loads one that is not selected, `lock` and `resolve` name the
+command that adds it and leave the request out of the lock:
+
+```text
+pqty: main.tex:3 needs neurips_2025.sty, which is not in the TeX distribution; run `pqty add neurips@2025`
+```
+
+`lock` still succeeds, because static scanning cannot tell whether TeX will
+reach that line. TeX reports the missing file if it does.
+
+Locks made with a pqty registry use
+[`pqty.lock/v2`](lockfile-schema.md#pqtylockv2). The commands `package`,
+`mirror`, and `registry --runtime-files` do not support pqty registries yet.
+
+### `add` and `remove`
+
+```text
+pqty add <NAME[@VERSION]>... [--registry <URL|DIR>] [--snapshot <DATE>]
+pqty remove <NAME>...
+```
+
+`add` records packages in `pqty.toml` with their exact version. It also records
+the registry given with `--registry`, and the snapshot when the file names
+none. Packages that TeX Live ships need no entry unless you want another
+version. Both commands keep the rest of the file unchanged. Run `pqty lock`
+afterwards.
+
+### `update`
+
+```text
+pqty update [--snapshot <DATE>]
+```
+
+Moves the project to the newest registry snapshot, or to the given one, and
+lists selected packages that have a newer version. Selected versions change
+only with `add`.
+
+### `search` and `info`
+
+```text
+pqty search <QUERY>
+pqty info <NAME[@VERSION]>
+```
+
+`search` matches package names, shipped filenames, and descriptions. `info`
+shows the license, download locations, files, versions, and published build
+results of one package.
+
+### `registry build` and `registry check`
+
+```text
+pqty --snapshot <DATE> registry build --output <DIR> [--source <DIR>]
+pqty registry check <DIR>
+```
+
+These maintain a registry. See
+[Building a registry](registry-format.md#building-a-registry).
 
 ## Inspection commands
 
@@ -354,6 +423,13 @@ CLI options take precedence.
 remote = "2026-07-26"
 # Instead of remote:
 # url = "https://example.test/tlnet/tlpkg/texlive.tlpdb.xz"
+# Or a pqty registry:
+# index = "https://registry.example"
+# snapshot = "2026-07-26"
+
+# Packages selected from that registry:
+# [packages]
+# neurips = "2025"
 
 [store]
 path = "/srv/pqty/store"
@@ -363,10 +439,15 @@ Supported keys are:
 
 - `registry.remote`: `latest` or a valid `YYYY-MM-DD` date;
 - `registry.url`: a custom registry URL;
+- `registry.index`: the URL or directory of a pqty registry;
+- `registry.snapshot`: a snapshot of `registry.index`; the newest when omitted;
+- `packages.<name>`: a package selected from `registry.index`, with an exact
+  version or `"*"` for the snapshot's own;
 - `store.path`: the content-addressed store directory.
 
 Set either `registry.remote` or `registry.url`; if both are present,
-`registry.url` takes precedence. Unknown keys, malformed TOML, and invalid
+`registry.url` takes precedence. `registry.index` cannot be combined with
+either. Unknown keys, malformed TOML, and invalid
 values are errors. Without `store.path` or `--store`, pqty uses the platform
 user cache: `$XDG_CACHE_HOME/pqty/store` when set,
 `%LOCALAPPDATA%\pqty\store` on Windows, or `$HOME/.cache/pqty/store` on Unix.

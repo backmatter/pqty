@@ -319,6 +319,7 @@ fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
         inputs: Vec::new(),
         bibliographies: Vec::new(),
         graphics: Vec::new(),
+        selections: Vec::new(),
         closure: vec![ResolvedPackage {
             provider: "foo".to_string(),
             version: "tlrev:1".to_string(),
@@ -328,6 +329,7 @@ fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
                 locator: "foo".to_string(),
                 container_checksum: None,
                 container_size: None,
+                artifacts: Vec::new(),
             },
             satisfies: Vec::new(),
             integrity: Some(integrity),

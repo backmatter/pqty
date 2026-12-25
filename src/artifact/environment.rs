@@ -106,7 +106,12 @@ impl ResolvedEnvironment {
         }
 
         let mut environment = Self {
-            schema: ENVIRONMENT_SCHEMA.to_string(),
+            schema: if lock.schema == crate::LOCK_SCHEMA_V2 {
+                crate::ENVIRONMENT_SCHEMA_V2
+            } else {
+                ENVIRONMENT_SCHEMA
+            }
+            .to_string(),
             fingerprint: String::new(),
             lock_schema: lock.schema.clone(),
             registries: lock.registries.clone(),

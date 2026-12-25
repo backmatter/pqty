@@ -5,13 +5,13 @@ pub(crate) mod validation;
 
 pub use io::{read_lock, read_trace, write_lock};
 pub use model::{
-    BibliographyKind, BibliographyRecord, ClassRecord, ConsumerRequirements, ConvergenceReport,
-    ConvergenceStatus, ConvergenceUnresolvedReason, Environment, EnvironmentFile,
-    EnvironmentPackage, EnvironmentRequirements, GraphicRecord, InputKind, InputRecord, InputTrace,
-    LinkMode, Location, LockFile, LockStage, LockedFile, ObservedInput, PackageRecord,
-    PackageSource, PackageSourceKind, Registry, RegistryKind, ResolvedEnvironment, ResolvedPackage,
-    ResourceKind, SourceRecord, TraceMatch, TraceReport, TraceScope, UnresolvedRecord,
-    UnresolvedTraceInput,
+    Artifact, ArtifactFormat, BibliographyKind, BibliographyRecord, ClassRecord,
+    ConsumerRequirements, ConvergenceReport, ConvergenceStatus, ConvergenceUnresolvedReason,
+    Environment, EnvironmentFile, EnvironmentPackage, EnvironmentRequirements, GraphicRecord,
+    InputKind, InputRecord, InputTrace, LinkMode, Location, LockFile, LockStage, LockedFile,
+    ObservedInput, PackageRecord, PackageSource, PackageSourceKind, Registry, RegistryKind,
+    ResolvedEnvironment, ResolvedPackage, ResourceKind, Selection, SourceRecord, TraceMatch,
+    TraceReport, TraceScope, UnresolvedRecord, UnresolvedTraceInput,
 };
 pub use validation::{validate_lock, validate_materialized_lock};
 

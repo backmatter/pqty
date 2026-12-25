@@ -300,6 +300,7 @@ fn resolve_builds_transitive_closure() {
         inputs: Vec::new(),
         bibliographies: Vec::new(),
         graphics: Vec::new(),
+        selections: Vec::new(),
         closure: Vec::new(),
         unresolved: Vec::new(),
     };

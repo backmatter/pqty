@@ -112,12 +112,50 @@ pub fn hydrate_lock(
             report.missing
         )));
     }
+    reject_shadowed_files(lock, index)?;
     lock.stage = LockStage::Exact;
     if let Err(error) = validate_materialized_lock(lock) {
         lock.stage = LockStage::Resolved;
         return Err(error);
     }
     Ok(report)
+}
+
+/// TeX searches a tree by basename, so a community package and another provider
+/// shipping the same source filename would leave the winner to directory order.
+/// TeX Live's own duplicates keep the behaviour they have there.
+fn reject_shadowed_files(lock: &LockFile, index: &impl PackageRegistry) -> Result<(), PqtyError> {
+    let community = |provider: &str| {
+        index
+            .release(provider)
+            .is_some_and(|release| release.origin == crate::ReleaseOrigin::Community)
+    };
+    let mut owners = BTreeMap::<&str, &str>::new();
+    let mut entries = lock.closure.iter().collect::<Vec<_>>();
+    entries.sort_by_key(|entry| !community(&entry.provider));
+    for entry in entries {
+        for file in entry.files.iter().filter(|file| {
+            matches!(
+                file.kind,
+                crate::ResourceKind::Tex | crate::ResourceKind::Bibliography
+            )
+        }) {
+            let name = file.tds_path.rsplit('/').next().unwrap_or_default();
+            match owners.get(name) {
+                Some(owner) if community(owner) && *owner != entry.provider => {
+                    return Err(PqtyError::Usage(format!(
+                        "packages {owner} and {} both ship {name}; a document cannot use both, so remove one with `pqty remove`",
+                        entry.provider
+                    )));
+                }
+                Some(_) => {}
+                None => {
+                    owners.insert(name, &entry.provider);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // A hydration operation only grows its immutable provider set. Keep verified
@@ -190,6 +228,15 @@ impl RuntimeFileIndex {
         }
         Ok(&self.requests[digest])
     }
+}
+
+/// Literal package, class, and input requests of one runtime file, as
+/// alternative filenames. Files hydration does not scan have none.
+pub(super) fn literal_requests(path: &str, bytes: &[u8]) -> Vec<Vec<String>> {
+    if !is_scannable_runtime_path(path) {
+        return Vec::new();
+    }
+    parse_runtime_requests(&String::from_utf8_lossy(bytes))
 }
 
 fn parse_runtime_requests(text: &str) -> Vec<Vec<String>> {

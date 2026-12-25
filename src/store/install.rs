@@ -1,8 +1,8 @@
 use crate::store::container::container_cache_path;
 use crate::store::object::{
-    STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, load_store_manifest, package_digest,
-    provider_manifest_digest, quarantine_store_entry, store_manifest_path, store_reader,
-    write_store_manifest,
+    STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, emit_artifact_download_plan,
+    load_store_manifest, package_digest, provider_manifest_digest, quarantine_store_entry,
+    store_manifest_path, store_reader, write_store_manifest,
 };
 use crate::store::transaction::{FileGuard, Installation};
 use crate::store::{MaterializeReport, default_cache_dir};
@@ -167,6 +167,10 @@ fn emit_locked_download_plan(
     entries: &[&ResolvedPackage],
 ) -> Result<(), PqtyError> {
     let cache_dir = default_cache_dir().join("containers");
+    if lock.schema == crate::LOCK_SCHEMA_V2 {
+        emit_artifact_download_plan(&cache_dir, entries);
+        return Ok(());
+    }
     let mut bytes_total = 0_u64;
     let mut bytes_cached = 0_u64;
     let mut items_total = 0_usize;
@@ -247,6 +251,7 @@ fn recover_locked_provider(
         &entry.source.locator,
         entry.source.container_checksum.as_deref(),
         entry.source.container_size,
+        &entry.source.artifacts,
         &required,
         &mut |path, reader| {
             let object = store_reader(store_dir, reader, None)?;
@@ -381,6 +386,13 @@ fn locked_byte_source(
                 entry.provider, registry_id
             ))
         })?;
+    if registry.kind == crate::RegistryKind::Pqty {
+        return Ok(super::PackageByteSource::Artifacts {
+            cache_dir: default_cache_dir().join("containers"),
+            offline,
+            allow_insecure,
+        });
+    }
     if registry.url.starts_with("http://") || registry.url.starts_with("https://") {
         return Ok(super::PackageByteSource::tlnet_with_transport(
             registry.url.trim_end_matches('/').to_owned(),

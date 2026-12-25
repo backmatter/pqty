@@ -193,7 +193,7 @@ pub(super) fn container_urls(base_url: &str, provider: &str) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fetch_verified_container(
+pub(super) fn fetch_verified_container(
     url: &str,
     provider: &str,
     expected_sha512: &str,
@@ -262,7 +262,7 @@ impl<R: Read> Read for TransportReader<R> {
     }
 }
 
-fn copy_container(
+pub(super) fn copy_container(
     reader: &mut dyn Read,
     writer: &mut dyn Write,
     provider: &str,
@@ -272,14 +272,24 @@ fn copy_container(
 ) -> Result<(), PqtyError> {
     let started = Instant::now();
     let mut last = Instant::now();
-    let mut hash = Sha512::new();
+    // Release artifacts name their algorithm; TeX Live checksums are SHA-512.
+    let (mut sha256, checksum) = match checksum.strip_prefix("sha256:") {
+        Some(checksum) => (Some(Sha256::new()), checksum),
+        None => (None, checksum.strip_prefix("sha512:").unwrap_or(checksum)),
+    };
+    let mut sha512 = sha256.is_none().then(Sha512::new);
     let size = super::stream::copy_observed(
         reader,
         writer,
         expected_size,
         Path::new(provider),
         |bytes, size| {
-            hash.update(bytes);
+            if let Some(hash) = &mut sha256 {
+                hash.update(bytes);
+            }
+            if let Some(hash) = &mut sha512 {
+                hash.update(bytes);
+            }
             if report_progress && last.elapsed() >= DOWNLOAD_PROGRESS_INTERVAL {
                 progress::download_progress(
                     progress::DownloadCategory::Packages,
@@ -297,7 +307,10 @@ fn copy_container(
             "container size mismatch for {provider}: expected {expected_size}, got {size}"
         )));
     }
-    if hex::encode(hash.finalize()) != checksum {
+    let actual = sha256
+        .map(|hash| hex::encode(hash.finalize()))
+        .or_else(|| sha512.map(|hash| hex::encode(hash.finalize())));
+    if actual.as_deref() != Some(checksum) {
         return Err(PqtyError::Usage(format!(
             "container checksum mismatch for {provider}"
         )));

@@ -34,6 +34,7 @@ fn hydrated(mut lock: LockFile) -> LockFile {
             locator: "foo".to_string(),
             container_checksum: None,
             container_size: None,
+            artifacts: Vec::new(),
         },
         satisfies: vec!["foo".to_string()],
         integrity: Some(format!("sha256-{}", BASE64.encode([7_u8; 32]))),

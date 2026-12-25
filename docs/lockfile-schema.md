@@ -13,6 +13,10 @@ mix arbitrary package releases.
 Use `--remote YYYY-MM-DD` for long-lived reproducibility. `--remote latest`
 tracks the rolling registry and revalidates when resolution is required.
 
+A [pqty registry](registry-format.md) snapshot adds packages from outside TeX
+Live. A project selects those explicitly and may choose an exact version of a
+package.
+
 ## Stages and sections
 
 | Stage | Meaning |
@@ -88,6 +92,29 @@ missing paths when the environment changes.
 
 Local `.cls` and `.sty` files remain project-owned. pqty includes their digests,
 scans them recursively, and resolves only their non-local loads.
+
+## `pqty.lock/v2`
+
+A lock resolved against a [pqty registry](registry-format.md) uses
+`pqty.lock/v2`. Locks resolved against TeX Live directly remain
+`pqty.lock/v1`. The formats differ only here:
+
+| Field | v2 |
+| --- | --- |
+| `registries` | One entry of kind `pqty`, always with `snapshot` and `metadata_digest`. |
+| `selections` | Packages the project selected: name, version, release number, and release digest. |
+| `closure[].version` | `<author version>#<release number>`. |
+| `closure[].source.artifacts` | URLs, format, checksum, size, and archive members of each download. Replaces `container_checksum` and `container_size`. |
+
+Because the lock carries its artifacts, `install` needs no registry metadata.
+`converge` and `require` reload the locked snapshot and selections and refuse
+them if the registry changed either.
+
+The schema is
+[`schemas/pqty.lock.v2.schema.json`](../schemas/pqty.lock.v2.schema.json), with
+an example in [`tests/golden/v2/`](../tests/golden/v2/).
+
+## Examples
 
 Generated examples for all three stages live under
 [`tests/golden/v1/`](../tests/golden/v1/). The machine-readable schema is

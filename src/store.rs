@@ -118,6 +118,15 @@ pub enum PackageByteSource {
         /// Whether an explicitly configured HTTP source is permitted.
         allow_insecure: bool,
     },
+    /// Download the artifacts recorded with each pqty registry release.
+    Artifacts {
+        /// Directory used to cache downloaded artifacts.
+        cache_dir: PathBuf,
+        /// Whether network requests are forbidden.
+        offline: bool,
+        /// Whether explicitly recorded HTTP locations are permitted.
+        allow_insecure: bool,
+    },
 }
 
 impl PackageByteSource {
@@ -170,6 +179,24 @@ pub(crate) struct RegistryRequest {
 }
 
 impl RegistryRequest {
+    /// The archived TeX Live database of one UTC date, `YYYY-MM-DD`.
+    pub(crate) fn dated_texlive(date: &str, offline: bool) -> Self {
+        Self {
+            url: format!(
+                "{}/{}/tlnet/tlpkg/texlive.tlpdb.xz",
+                crate::TEXLIVE_ARCHIVE_ROOT,
+                date.replace('-', "/")
+            ),
+            snapshot: Some(date.to_string()),
+            cache_policy: if offline {
+                MetadataCachePolicy::Offline
+            } else {
+                MetadataCachePolicy::Immutable
+            },
+            allow_insecure: false,
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), PqtyError> {
         validate_remote_url(&self.url, self.allow_insecure)?;
         if tlnet_base_from_tlpdb_url(&self.url).is_none() {
@@ -188,6 +215,13 @@ pub(crate) fn byte_source(
     registry: Option<&RegistryRequest>,
     index: &TlpdbIndex,
 ) -> Result<PackageByteSource, PqtyError> {
+    if let Some(pinned) = &index.pinned {
+        return Ok(PackageByteSource::Artifacts {
+            cache_dir: default_cache_dir().join("containers"),
+            offline: pinned.offline,
+            allow_insecure: pinned.allow_insecure,
+        });
+    }
     if let Some(registry) = registry {
         registry.validate()?;
         let base = tlnet_base_from_tlpdb_url(&registry.url).ok_or_else(|| {
@@ -269,6 +303,7 @@ fn visit_provider_files(
     provider: &str,
     container_checksum: Option<&str>,
     container_size: Option<u64>,
+    artifacts: &[crate::Artifact],
     runfiles: &[String],
     visitor: &mut FileVisitor<'_>,
 ) -> Result<(), PqtyError> {
@@ -313,6 +348,21 @@ fn visit_provider_files(
                 visitor,
             )?;
         }
+        PackageByteSource::Artifacts {
+            cache_dir,
+            offline,
+            allow_insecure,
+        } => artifact::visit_artifacts(
+            provider,
+            artifacts,
+            runfiles,
+            &artifact::ArtifactAccess {
+                cache_dir,
+                offline: *offline,
+                allow_insecure: *allow_insecure,
+            },
+            visitor,
+        )?,
     }
     Ok(())
 }
@@ -331,6 +381,7 @@ fn provider_bytes(
         provider,
         checksum,
         size,
+        &[],
         runfiles,
         &mut |path, reader| {
             files.push((
@@ -344,6 +395,8 @@ fn provider_bytes(
 }
 
 mod archive;
+mod artifact;
+pub(crate) use artifact::{ArtifactCache, InspectedFile};
 mod bundle;
 mod container;
 mod file_export;
@@ -364,6 +417,8 @@ mod object;
 pub use bundle::{BUNDLE_SCHEMA, export_bundle, import_bundle};
 pub use file_manifest::{FILE_MANIFEST_SCHEMA, FileManifest, ManifestFile, export_file_manifest};
 mod registry_cache;
+mod registry_client;
+pub(crate) use registry_client::{RegistryClient, RegistryLocation};
 mod transaction;
 
 use container::{ContainerRequest, fetch_container_runfiles};
@@ -378,7 +433,7 @@ pub use hydrate::hydrate_lock;
 pub use install::{install_locked, materialize_from_store};
 pub(crate) use install::{install_locked_with_policy, tree_matches_lock};
 pub(crate) use registry_cache::{
-    default_store_dir, fetch_tlpdb, load_convergence_index, load_tlpdb_index,
+    default_store_dir, fetch_cached_tlpdb, fetch_tlpdb, load_convergence_index, load_tlpdb_index,
     tlnet_base_from_tlpdb_url, validate_tlpdb_digest,
 };
 
@@ -612,6 +667,7 @@ mod tests {
                 "demo",
                 Some(&checksum),
                 Some(compressed.len() as u64),
+                &[],
                 &[format!("RELOC/{runfile}")],
                 &mut |_, _| {
                     visited = true;

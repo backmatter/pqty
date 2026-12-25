@@ -4,9 +4,9 @@ use std::path::Path;
 use crate::registry::model::{IndexPackage, PackageRegistry};
 use crate::registry::tlpdb::TlpdbIndex;
 use crate::{
-    BibliographyKind, ConsumerRequirements, Location, LockFile, LockStage, PackageSource,
-    PackageSourceKind, PqtyError, ResolvedPackage, UnresolvedRecord, normalize_runfile,
-    validate_provider_identifier, validate_tds_path,
+    BibliographyKind, ConsumerRequirements, LOCK_SCHEMA, LOCK_SCHEMA_V2, Location, LockFile,
+    LockStage, PackageSource, PackageSourceKind, PqtyError, RegistryKind, ResolvedPackage,
+    UnresolvedRecord, normalize_runfile, validate_provider_identifier, validate_tds_path,
 };
 
 pub(crate) fn resolved_from(
@@ -44,6 +44,9 @@ pub(crate) fn resolved_from(
             locator: provider.to_string(),
             container_checksum,
             container_size,
+            artifacts: index
+                .release(provider)
+                .map_or_else(Vec::new, |release| release.artifacts.clone()),
         },
         satisfies: Vec::new(),
         integrity: None,
@@ -161,7 +164,14 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
         }
     }
 
-    lock.registries = vec![index.registry()];
+    let registry = index.registry();
+    lock.schema = match registry.kind {
+        RegistryKind::Tlnet => LOCK_SCHEMA,
+        RegistryKind::Pqty => LOCK_SCHEMA_V2,
+    }
+    .to_string();
+    lock.registries = vec![registry];
+    lock.selections = index.selections().to_vec();
     lock.closure = closure.into_values().collect();
     lock.stage = LockStage::Resolved;
 }
@@ -263,8 +273,14 @@ fn add_required_files(
         let provider = match candidates.as_slice() {
             [provider] => *provider,
             [] => {
+                let suggestions = index.suggestions(&normalized);
+                let hint = if suggestions.is_empty() {
+                    String::new()
+                } else {
+                    format!("; run `pqty add {}`", suggestions.join("` or `pqty add "))
+                };
                 return Err(PqtyError::Usage(format!(
-                    "no provider in the selected registry ships required runtime file {file}"
+                    "no provider in the selected registry ships required runtime file {file}{hint}"
                 )));
             }
             providers => {

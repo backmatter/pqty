@@ -53,6 +53,8 @@ tar = "0.4"
 flate2 = "1.1"
 toml = "1"
 tempfile = "3.27"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+toml_edit = "0.25"
 
 [dev-dependencies]
 jsonschema = { version = "0.60", default-features = false }

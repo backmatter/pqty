@@ -1,0 +1,86 @@
+{
+  "files": [
+    {
+      "kind": "map",
+      "owner": "base",
+      "request_name": "base.map",
+      "tds_path": "tex/latex/base/base.map"
+    },
+    {
+      "kind": "tex",
+      "owner": "base",
+      "request_name": "base.sty",
+      "tds_path": "tex/latex/base/base.sty"
+    },
+    {
+      "kind": "tex",
+      "owner": "venue",
+      "request_name": "venue_2026.sty",
+      "tds_path": "tex/latex/venue/venue_2026.sty"
+    }
+  ],
+  "fingerprint": "sha256:2267ba516df93de4a53776d381df2405316eb7d4430acc18d51ae1204736aebd",
+  "font_maps": [
+    "base.map"
+  ],
+  "lock_schema": "pqty.lock/v2",
+  "packages": [
+    {
+      "direct": false,
+      "integrity": "sha256-FQ+IFlhXBp21Rz3HSUiA2QP6ZJwxxGhf2HfvUEf5h54=",
+      "provider": "base",
+      "source": {
+        "artifacts": [
+          {
+            "checksum": "sha512:e4d92ff7c5214c9d1602e0207a1b54250f5025ff2287ad8c1e56903edfc9d7eec802a27e9988cba28b8f1239056e8f616e1b8b5746a406ca55e294473db162d8",
+            "format": "tar-xz",
+            "size": 3124,
+            "urls": [
+              "https://example.invalid/tlnet/archive/base.tar.xz"
+            ]
+          }
+        ],
+        "kind": "registry",
+        "locator": "base",
+        "registry": "fixture"
+      },
+      "version": "1.2-beta#1"
+    },
+    {
+      "direct": true,
+      "integrity": "sha256-MIVdVMrG71URP3SSqKRQU8m0vn4Pi0gQzX8eVHT3YVk=",
+      "provider": "venue",
+      "source": {
+        "artifacts": [
+          {
+            "checksum": "sha256:6bc93ebda5435aa2381a10f060ceabbdaa2aecfc39bfde60d3b1d5dba0f59d60",
+            "format": "zip",
+            "members": {
+              "tex/latex/venue/venue_2026.sty": "kit/venue_2026.sty"
+            },
+            "size": 260,
+            "urls": [
+              "https://example.invalid/venue-2026.zip",
+              "https://registry.example/objects/6bc93ebda5435aa2381a10f060ceabbdaa2aecfc39bfde60d3b1d5dba0f59d60"
+            ]
+          }
+        ],
+        "kind": "registry",
+        "locator": "venue",
+        "registry": "fixture"
+      },
+      "version": "2026#2"
+    }
+  ],
+  "registries": [
+    {
+      "id": "fixture",
+      "kind": "pqty",
+      "metadata_digest": "sha256:f8e60db4baa31dcbf7ff42ddd50d5444282d42aa1db6605d369e097b4f52a16c",
+      "snapshot": "2026-07-26",
+      "url": "https://registry.example"
+    }
+  ],
+  "requirements": {},
+  "schema": "pqty.env/v2"
+}

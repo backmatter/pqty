@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
-const ENVIRONMENT_SCHEMA: &str = "pqty.env/v1";
+const ENVIRONMENT_SCHEMAS: [&str; 2] = ["pqty.env/v1", "pqty.env/v2"];
 
 #[derive(Debug, Deserialize)]
 struct EnvironmentIdentity {
@@ -77,10 +77,11 @@ fn run(cli: Cli) -> Result<(), AdapterError> {
         Some(path) => {
             let text = read_text(&path)?;
             let environment: EnvironmentIdentity = serde_json::from_str(&text)?;
-            if environment.schema != ENVIRONMENT_SCHEMA {
+            if !ENVIRONMENT_SCHEMAS.contains(&environment.schema.as_str()) {
                 return Err(AdapterError::Usage(format!(
-                    "unsupported environment schema {}; expected {ENVIRONMENT_SCHEMA}",
-                    environment.schema
+                    "unsupported environment schema {}; expected {}",
+                    environment.schema,
+                    ENVIRONMENT_SCHEMAS.join(" or ")
                 )));
             }
             Some(environment.fingerprint)

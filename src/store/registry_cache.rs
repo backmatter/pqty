@@ -54,19 +54,11 @@ pub(crate) fn load_tlpdb_index(
 ) -> Result<TlpdbIndex, PqtyError> {
     let (resolved, origin, snapshot) = match (path, request) {
         (Some(path), _) => (path, None, None),
-        (None, Some(request)) => {
-            let cached = fetch_tlpdb(
-                &request.url,
-                &default_cache_dir().join("tlpdb"),
-                request.cache_policy,
-                request.allow_insecure,
-            )?;
-            (
-                cached,
-                tlnet_base_from_tlpdb_url(&request.url),
-                request.snapshot.clone(),
-            )
-        }
+        (None, Some(request)) => (
+            fetch_cached_tlpdb(request)?,
+            tlnet_base_from_tlpdb_url(&request.url),
+            request.snapshot.clone(),
+        ),
         (None, None) => (
             locate_tlpdb().ok_or_else(|| {
                 PqtyError::Usage(
@@ -86,6 +78,16 @@ pub(crate) fn load_tlpdb_index(
     index.origin = origin;
     index.snapshot_override = snapshot;
     Ok(index)
+}
+
+/// Path of the cached database for a request, fetching it when necessary.
+pub(crate) fn fetch_cached_tlpdb(request: &RegistryRequest) -> Result<PathBuf, PqtyError> {
+    fetch_tlpdb(
+        &request.url,
+        &default_cache_dir().join("tlpdb"),
+        request.cache_policy,
+        request.allow_insecure,
+    )
 }
 
 pub(crate) fn validate_tlpdb_digest(index: &TlpdbIndex, expected: &str) -> Result<(), PqtyError> {
@@ -114,6 +116,19 @@ pub(crate) fn load_convergence_index(
     offline: bool,
     allow_insecure: bool,
 ) -> Result<(TlpdbIndex, Option<RegistryRequest>), PqtyError> {
+    if let [registry] = lock.registries.as_slice()
+        && registry.kind == RegistryKind::Pqty
+    {
+        if path.is_some() || url.is_some() {
+            return Err(PqtyError::Usage(
+                "this lock pins a pqty registry; --tlpdb and --tlpdb-url do not apply".to_string(),
+            ));
+        }
+        let location = super::RegistryLocation::from_lock_url(&registry.url)?;
+        let index = super::RegistryClient::new(location, offline, allow_insecure)?
+            .load_locked(registry, &lock.selections)?;
+        return Ok((index, None));
+    }
     let cache_policy = if offline {
         MetadataCachePolicy::Offline
     } else {

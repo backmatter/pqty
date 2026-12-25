@@ -146,6 +146,7 @@ mod environment;
 mod hydration;
 mod language;
 mod package_data;
+mod pqty_registry;
 mod protocol;
 mod registry;
 mod scanner;

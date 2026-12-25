@@ -48,6 +48,11 @@ A complete generated example is
 The machine-readable schema is
 [`schemas/pqty.env.schema.json`](../schemas/pqty.env.schema.json).
 
+The environment of a [`pqty.lock/v2`](lockfile-schema.md#pqtylockv2) lock is
+`pqty.env/v2`. It has the same fields; `registries[].kind` is `pqty`, and each
+package source lists its `artifacts`. Its schema is
+[`schemas/pqty.env.v2.schema.json`](../schemas/pqty.env.v2.schema.json).
+
 Provider entries in `pqty.lock/v1` retain registry `AddHyphen` declarations in
 `hyphenation` (omitted when empty). The environment exposes only declarations
 whose complete loader and data files are already present in the exact closure;
