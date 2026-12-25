@@ -24,7 +24,7 @@ public keys signed it.
 | Key | Kept in | Used for |
 | --- | --- | --- |
 | active | the Actions secret of backmatter/registry | every publication |
-| recovery | the maintainer's keyring, nowhere else | replacing the active key |
+| recovery | the maintainer's keyring, with an encrypted off-site backup | replacing the active key |
 
 **Freshness.** An index is valid for 60 days and is signed again every week. pqty
 refuses to choose packages from an expired one. It also remembers the newest
