@@ -1,6 +1,7 @@
 # Builds the test papers of the pqty registry. Pull requests build the papers of
 # the entries they change; the weekly run builds all of them with fresh
-# downloads, so that it also notices files that disappeared upstream.
+# downloads. It also compares every entry with what its author publishes today,
+# and fails when a new version is out or a download changed or disappeared.
 name: Registry
 
 on:
@@ -68,6 +69,25 @@ jobs:
           name: registry-logs
           path: target/registry-logs
           if-no-files-found: ignore
+
+  upstream:
+    name: Entries match their authors' files
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only reports. A person reviews and adds what it finds.
+      - name: Look for newer, changed, and missing files
+        shell: bash
+        run: |
+          cargo build --locked --package xtask
+          cargo xtask registry upstream | tee "$GITHUB_STEP_SUMMARY"
 
   published:
     name: Published registry is current

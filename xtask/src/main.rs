@@ -3,6 +3,7 @@
 mod command;
 mod registry;
 mod tex;
+mod upstream;
 
 use std::error::Error;
 use std::io;
@@ -28,9 +29,10 @@ fn run() -> Result<()> {
         [command, case, selected @ ..] if command == "registry" && case == "arxiv" => {
             registry::verify_arxiv(selected)
         }
+        [command, case] if command == "registry" && case == "upstream" => upstream::verify(),
         [command, selected @ ..] if command == "registry" => registry::verify(selected),
         _ => Err(message(
-            "usage:\n  cargo xtask tex\n  cargo xtask tex common\n  cargo xtask tex convergence\n  cargo xtask tex corpus [CASE...]\n  cargo xtask registry [--changed-since REF] [--published DIR] [PAPER...]\n  cargo xtask registry arxiv [ID...]",
+            "usage:\n  cargo xtask tex\n  cargo xtask tex common\n  cargo xtask tex convergence\n  cargo xtask tex corpus [CASE...]\n  cargo xtask registry [--changed-since REF] [--published DIR] [PAPER...]\n  cargo xtask registry arxiv [ID...]\n  cargo xtask registry upstream",
         )),
     }
 }
