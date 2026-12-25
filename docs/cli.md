@@ -25,9 +25,10 @@ Global options may be written before or after the command.
 | `--no-config` | Ignore `pqty.toml` and use only explicit options and platform defaults. Recommended for process integrations. |
 | `--offline` | Forbid network access. Cached dated registry metadata and package containers may still be used. |
 | `--allow-insecure-registry` | Allow an explicitly selected `http://` registry URL. HTTPS-to-HTTP redirects remain forbidden. |
-| `--registry <URL\|DIR>` | Resolve against a published [pqty registry](registry-format.md). |
-| `--snapshot latest\|YYYY-MM-DD` | Snapshot of that registry. The default is `pqty.toml`, then the newest one. |
-| `--package <NAME[@VERSION]>` | Select a package from that registry. May be repeated; replaces the same package in `pqty.toml`. |
+| `--package <NAME[@VERSION]>` | Select a package from the [pqty registry](#using-the-pqty-registry). May be repeated; replaces the same package in `pqty.toml`. |
+| `--snapshot latest\|YYYY-MM-DD` | Snapshot of the registry. The default is `pqty.toml`, then the newest one. |
+| `--registry <URL\|DIR>` | Use another registry than the built-in one. |
+| `--registry-key ed25519:<HEX>` | Public key that signs that registry. Local directories need none. |
 | `--progress human\|json\|off` | Select progress on stderr. The default is `human`; integrations can negotiate and use `json`. |
 | `-h`, `--help` | Print help. |
 | `-V`, `--version` | Print the installed version. |
@@ -46,10 +47,12 @@ Commands that resolve packages accept one of these choices:
 | `--remote YYYY-MM-DD` | Use the immutable TeX Live archive for that calendar date. This is the recommended reproducible choice. |
 | `--tlpdb <PATH>` | Use a local `texlive.tlpdb`. |
 | `--tlpdb-url <URL>` | Fetch a custom `texlive.tlpdb` or `texlive.tlpdb.xz` URL. This is an expert override. |
-| `--registry <URL\|DIR>` | Use a pqty registry: a TeX Live snapshot together with packages from outside it. |
 
-If no choice or configured default is present, pqty looks for a local TeX Live
-package database. Use only one registry selection per invocation.
+Use only one of them per invocation. Without any, and without a configured
+default, pqty uses the installed TeX Live. If there is none, or if the project
+names a registry, a snapshot, or a package from it, the
+[pqty registry](#using-the-pqty-registry) supplies the TeX Live packages as
+well.
 
 `--offline --remote latest` is invalid because `latest` is mutable. Offline
 dated resolution requires the corresponding verified metadata and package
@@ -60,11 +63,17 @@ Custom registry URLs must use HTTPS unless
 `--allow-insecure-registry` is also present. This exception permits transport
 over HTTP; it does not authenticate the registry publisher.
 
-## Using a pqty registry
+## Using the pqty registry
 
-A [pqty registry](registry-format.md) combines one TeX Live snapshot with
-packages that TeX Live does not ship, such as conference styles. pqty does not
-have a default registry yet, so name one with `--registry` or in `pqty.toml`.
+The [pqty registry](registry-format.md) has packages that TeX Live does not
+ship, such as conference styles. pqty knows its address,
+`https://backmatter.github.io/registry`; `PQTY_REGISTRY` replaces it, for
+example with a mirror.
+
+```sh
+pqty add neurips@2025
+pqty lock main.tex
+```
 
 Packages from outside TeX Live are used only when the project selects them. If
 a document loads one that is not selected, `lock` and `resolve` name the
@@ -75,11 +84,25 @@ pqty: main.tex:3 needs neurips_2025.sty, which is not in the TeX distribution; r
 ```
 
 `lock` still succeeds, because static scanning cannot tell whether TeX will
-reach that line. TeX reports the missing file if it does.
+reach that line. TeX reports the missing file if it does. pqty reads the
+registry index for this hint only when a package is missing, and carries on
+without it when the registry cannot be reached.
 
-Locks made with a pqty registry use
-[`pqty.lock/v2`](lockfile-schema.md#pqtylockv2). The commands `package`,
-`mirror`, and `registry --runtime-files` do not support pqty registries yet.
+When a TeX Live database is named as well, it supplies the distribution, and
+only the selected packages come from the registry:
+
+```sh
+pqty lock main.tex --remote 2026-07-26 --package neurips@2025
+```
+
+Locks with registry packages use
+[`pqty.lock/v2`](lockfile-schema.md#pqtylockv2). `package` accepts `--package`
+in the same way. `mirror` and `registry --runtime-files` serve TeX Live
+packages only.
+
+pqty accepts the index only with a valid signature and refuses to choose
+packages from one that is older than 60 days. Locked projects and `--offline`
+do not depend on that; see [the decision](adr/0002-registry-trust.md).
 
 ### `add` and `remove`
 
@@ -89,7 +112,7 @@ pqty remove <NAME>...
 ```
 
 `add` records packages in `pqty.toml` with their exact version. It also records
-the registry given with `--registry`, and the snapshot when the file names
+the registry and key given with `--registry` and `--registry-key`, and the snapshot when the file names
 none. Packages that TeX Live ships need no entry unless you want another
 version. Both commands keep the rest of the file unchanged. Run `pqty lock`
 afterwards.
@@ -115,15 +138,33 @@ pqty info <NAME[@VERSION]>
 shows the license, download locations, files, versions, and published build
 results of one package.
 
-### `registry build` and `registry check`
+### `suggest`
+
+```text
+pqty suggest <FILE>...
+```
+
+Prints which registry packages ship the given files, for tools that see TeX
+miss one. It reads only the small index of packages from outside TeX Live.
+
+```json
+{
+  "schema": "pqty.suggestions/v1",
+  "files": { "neurips_2025.sty": ["neurips@2025"], "unknown.sty": [] }
+}
+```
+
+### Maintaining a registry
 
 ```text
 pqty --snapshot <DATE> registry build --output <DIR> [--source <DIR>]
 pqty registry check <DIR>
+pqty registry key --output <FILE>
+PQTY_REGISTRY_SIGNING_KEY=... pqty registry sign <DIR>
 ```
 
-These maintain a registry. See
-[Building a registry](registry-format.md#building-a-registry).
+See [Building a registry](registry-format.md#building-a-registry). `key` writes
+the secret half to a new private file and prints the public half.
 
 ## Inspection commands
 
@@ -423,11 +464,13 @@ CLI options take precedence.
 remote = "2026-07-26"
 # Instead of remote:
 # url = "https://example.test/tlnet/tlpkg/texlive.tlpdb.xz"
-# Or a pqty registry:
+# Snapshot of the pqty registry that [packages] come from:
+# snapshot = "2026-12-25"
+# Another registry than the built-in one, and the key that signs it:
 # index = "https://registry.example"
-# snapshot = "2026-07-26"
+# key = "ed25519:..."
 
-# Packages selected from that registry:
+# Packages from outside TeX Live:
 # [packages]
 # neurips = "2025"
 
@@ -439,15 +482,16 @@ Supported keys are:
 
 - `registry.remote`: `latest` or a valid `YYYY-MM-DD` date;
 - `registry.url`: a custom registry URL;
-- `registry.index`: the URL or directory of a pqty registry;
-- `registry.snapshot`: a snapshot of `registry.index`; the newest when omitted;
-- `packages.<name>`: a package selected from `registry.index`, with an exact
+- `registry.snapshot`: a snapshot of the pqty registry; the newest when omitted;
+- `registry.index`: the URL or directory of another pqty registry;
+- `registry.key`: the public key that signs `registry.index`;
+- `packages.<name>`: a package selected from the pqty registry, with an exact
   version or `"*"` for the snapshot's own;
 - `store.path`: the content-addressed store directory.
 
 Set either `registry.remote` or `registry.url`; if both are present,
-`registry.url` takes precedence. `registry.index` cannot be combined with
-either. Unknown keys, malformed TOML, and invalid
+`registry.url` takes precedence. Either one supplies TeX Live packages, while
+`[packages]` still come from the pqty registry. Unknown keys, malformed TOML, and invalid
 values are errors. Without `store.path` or `--store`, pqty uses the platform
 user cache: `$XDG_CACHE_HOME/pqty/store` when set,
 `%LOCALAPPDATA%\pqty\store` on Windows, or `$HOME/.cache/pqty/store` on Unix.
@@ -476,12 +520,29 @@ one. It recognizes:
   `\InputIfFileExists`;
 - bibliography resources and styles from `\addbibresource`,
   `\bibliography`, and `\bibliographystyle`;
-- graphics from `\includegraphics`.
+- graphics from `\includegraphics`;
+- `tcolorbox` libraries from `\tcbuselibrary` and package options such as
+  `most`, because they load packages of their own;
+- fonts called by name with `\setmainfont`, `\newfontfamily`, `\babelfont`,
+  and similar commands of `fontspec`, `babel`, and `xeCJK`.
 
 Local `.cls` and `.sty` files are followed and scanned as project source.
 Graphics are resolved with `.pdf`, `.png`, `.jpg`, `.jpeg`, and `.mps`
 extensions. Bibliography resources and styles are resolved as `.bib` and
 `.bst`.
+
+A font name matches a package that ships an OpenType or TrueType file with that
+name: `Source Sans 3` finds `SourceSans3-Regular.otf`. Fonts with a `Path`
+option are the project's own. If no package has the font, the lock records it
+under `unresolved`, and pqty says which font has to be installed:
+
+```text
+pqty: main.tex:5 uses the font "Example Sans", which no package ships under this name; the document needs it installed on the computer
+```
+
+A few fonts in TeX Live have files that do not resemble their name. pqty knows
+the common ones, such as Latin Modern, and reports the others although they are
+available.
 
 The parser skips TeX comments, `\verb`, and common verbatim environments. It
 continues through unknown commands so that a recognized command nested inside
@@ -490,7 +551,8 @@ one can still be found.
 During lock hydration, pqty also scans package-owned `.tex`, `.sty`, `.cls`,
 `.def`, `.cfg`, `.clo`, `.ltx`, and `.mkii` files. This pass follows package
 and class loads plus `\IfFileExists` and `\InputIfFileExists` requests to add
-statically discoverable runtime providers.
+statically discoverable runtime providers. Libraries of `tcolorbox` are followed
+as well, and font names in packages from outside TeX Live.
 
 The scanner is conservative, not a TeX interpreter. It cannot reliably infer
 filenames assembled by macros, engine decisions, or data-dependent execution.

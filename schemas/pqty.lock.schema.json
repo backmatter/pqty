@@ -354,7 +354,9 @@
           "enum": [
             "input",
             "include",
-            "include-only"
+            "include-only",
+            "library",
+            "font"
           ]
         },
         "name": {

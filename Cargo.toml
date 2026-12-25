@@ -46,6 +46,8 @@ serde_json = "1"
 sha2 = "0.11"
 hex = "0.4"
 base64 = "0.23"
+# Also the crypto provider of `ureq`; used directly to check registry signatures.
+ring = "0.17"
 ureq = "3"
 url = "2"
 lzma-rs = "0.3"
@@ -73,3 +75,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Unpacking and hashing packages dominate the TeX checks, which use debug builds.
+[profile.dev.package]
+crc.opt-level = 3
+lzma-rs.opt-level = 3
+miniz_oxide.opt-level = 3
+sha2.opt-level = 3

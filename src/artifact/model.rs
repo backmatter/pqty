@@ -162,7 +162,7 @@ pub struct InputRecord {
 }
 
 /// TeX command used to declare a source input.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InputKind {
     /// An `\input` declaration.
@@ -171,6 +171,10 @@ pub enum InputKind {
     Include,
     /// An `\includeonly` declaration.
     IncludeOnly,
+    /// A `tcolorbox` library, recorded as the file that contains it.
+    Library,
+    /// A font called by its name, as with `\setmainfont`.
+    Font,
 }
 
 /// A bibliography database or style declaration.

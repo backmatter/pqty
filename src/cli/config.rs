@@ -32,11 +32,13 @@ struct RegistryConfig {
     url: Option<String>,
     /// Rolling (`latest`) or immutable dated (`YYYY-MM-DD`) Registry Snapshot.
     remote: Option<RemoteSelector>,
-    /// Published pqty registry: an HTTPS URL or a directory. Replaces `url`
-    /// and `remote`.
+    /// pqty registry that `packages` come from: an HTTPS URL or a directory.
+    /// The registry of the pqty project when omitted.
     index: Option<String>,
     /// Snapshot of `index`; the newest one when omitted.
     snapshot: Option<RemoteSelector>,
+    /// Public key that signs `index`; the built-in ones when omitted.
+    key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -70,21 +72,23 @@ impl Config {
     }
 
     fn validate(&self, path: &Path) -> Result<(), PqtyError> {
-        let problem = if self.registry.index.is_some() {
-            (self.registry.url.is_some() || self.registry.remote.is_some())
-                .then_some("`index` replaces `url` and `remote`; keep only one of them")
-        } else {
-            self.registry
-                .snapshot
-                .is_some()
-                .then_some("`snapshot` needs `index`; TeX Live dates use `remote`")
-        };
-        problem.map_or(Ok(()), |problem| {
-            Err(PqtyError::Usage(format!(
-                "{}: [registry] {problem}",
+        if self.registry.key.is_some() && self.registry.index.is_none() {
+            return Err(PqtyError::Usage(format!(
+                "{}: [registry] `key` needs the `index` it belongs to",
                 path.display()
-            )))
-        })
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether the project names the TeX Live database to resolve against.
+    pub(super) fn names_texlive(&self) -> bool {
+        self.registry.url.is_some() || self.registry.remote.is_some()
+    }
+
+    /// The key that signs the configured registry.
+    pub(super) fn key(&self) -> Option<&str> {
+        self.registry.key.as_deref()
     }
 
     /// The pqty registry location configured for this project.
@@ -224,14 +228,9 @@ mod tests {
         fs::write(&path, "[registry\n").expect("invalid config");
         Config::load_from(&path).expect_err("invalid TOML");
 
-        for text in [
-            "[registry]\nindex = \"registry\"\nremote = \"latest\"\n",
-            "[registry]\nsnapshot = \"2026-07-26\"\n",
-        ] {
-            fs::write(&path, text).expect("config");
-            let error = Config::load_from(&path).expect_err("contradictory registry");
-            assert!(error.to_string().contains("[registry]"), "{error}");
-        }
+        fs::write(&path, "[registry]\nkey = \"ed25519:00\"\n").expect("config");
+        let error = Config::load_from(&path).expect_err("key without its registry");
+        assert!(error.to_string().contains("[registry]"), "{error}");
         fs::remove_dir_all(directory).expect("cleanup");
     }
 }

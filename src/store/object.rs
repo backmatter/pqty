@@ -99,7 +99,7 @@ fn fixed_content(
                 .map(|artifact| (&artifact.checksum, &artifact.members))
                 .collect::<Vec<_>>(),
         )?),
-        PackageByteSource::Local { .. } => None,
+        PackageByteSource::Local { .. } | PackageByteSource::Layered { .. } => None,
     })
 }
 
@@ -117,6 +117,7 @@ pub(super) fn materialize_provider(
         .map(|meta| meta.runfiles.clone())
         .unwrap_or_default();
     let release = index.release(provider);
+    let source = source.of_provider(release.is_some());
     let artifacts = release.map_or(&[][..], |release| release.artifacts.as_slice());
     let record = fixed_content(source, container_checksum, artifacts)?
         .map(|content| materialization_record_path(store_dir, provider, &content, &runfiles))
@@ -320,6 +321,14 @@ pub(super) fn emit_hydration_download_plan(
             return Ok(());
         }
         PackageByteSource::Remote { cache_dir, .. } => cache_dir,
+        PackageByteSource::Layered { texlive, artifacts } => {
+            let (released, containers): (Vec<_>, Vec<_>) = entries
+                .iter()
+                .copied()
+                .partition(|entry| !entry.source.artifacts.is_empty());
+            emit_hydration_download_plan(texlive, &containers)?;
+            return emit_hydration_download_plan(artifacts, &released);
+        }
     };
     let mut bytes_total = 0_u64;
     let mut bytes_cached = 0_u64;

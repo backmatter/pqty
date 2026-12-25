@@ -1,3 +1,5 @@
+use crate::source::requests::font_command_arity;
+
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedCommand {
     pub(crate) name: String,
@@ -23,7 +25,9 @@ fn is_known_command(name: &str) -> bool {
             | "bibliography"
             | "bibliographystyle"
             | "includegraphics"
+            | "tcbuselibrary"
     ) || beamer_theme_prefix(name).is_some()
+        || font_command_arity(name).is_some()
 }
 
 /// Beamer loads `\usetheme{x}` as the package `beamerthemex`, and its other
@@ -177,6 +181,9 @@ pub(crate) fn scan_commands(text: &str) -> Vec<(usize, ParsedCommand)> {
 /// Parse a known command's optional `[...]` and required `{...}` arguments from
 /// `start`, allowing whitespace/comments (but not a blank line) between groups.
 fn parse_args(text: &str, start: usize, name: &str) -> (Vec<String>, Vec<String>, usize) {
+    if let Some(arity) = font_command_arity(name) {
+        return parse_font_args(text, start, name, arity);
+    }
     let mut cursor = skip_gaps(text, start);
     let mut options = Vec::new();
     while text[cursor..].starts_with('[') {
@@ -209,6 +216,46 @@ fn parse_args(text: &str, start: usize, name: &str) -> (Vec<String>, Vec<String>
         cursor = next;
     }
     (options, required, cursor)
+}
+
+/// Font commands may first define a control sequence, and take options before
+/// and after the font name.
+fn parse_font_args(
+    text: &str,
+    start: usize,
+    name: &str,
+    arity: usize,
+) -> (Vec<String>, Vec<String>, usize) {
+    let mut cursor = skip_gaps(text, start);
+    if name.starts_with("new") {
+        if let Some(rest) = text[cursor..].strip_prefix('\\') {
+            let length = rest
+                .find(|character: char| !(character.is_ascii_alphabetic() || character == '@'))
+                .unwrap_or(rest.len());
+            cursor = skip_gaps(text, cursor + 1 + length);
+        } else if text[cursor..].starts_with('{')
+            && let Some((_, next)) = read_group(text, cursor, '{', '}')
+        {
+            cursor = skip_gaps(text, next);
+        }
+    }
+    let (mut options, mut required) = (Vec::new(), Vec::new());
+    loop {
+        if text[cursor..].starts_with('[')
+            && let Some((value, next)) = read_group(text, cursor, '[', ']')
+        {
+            options.extend(split_names(&value));
+            cursor = skip_gaps(text, next);
+        } else if required.len() < arity
+            && text[cursor..].starts_with('{')
+            && let Some((value, next)) = read_group(text, cursor, '{', '}')
+        {
+            required.push(value);
+            cursor = skip_gaps(text, next);
+        } else {
+            return (options, required, cursor);
+        }
+    }
 }
 
 /// Skip spaces, single newlines, and comments — but stop at a blank line, so an

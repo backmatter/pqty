@@ -8,6 +8,7 @@ mod model;
 mod resolution;
 mod snapshot;
 mod tlpdb;
+mod trust;
 
 pub use language::{
     HyphenationDeclaration, LANGUAGES_SCHEMA, LanguageAttribute, LanguageManifest,
@@ -16,14 +17,20 @@ pub use language::{
 pub use model::{IndexPackage, PackageRegistry};
 pub use resolution::{require_runtime, resolve};
 pub use snapshot::{
-    PackageHistory, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA, REGISTRY_SNAPSHOT_SCHEMA,
-    RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin, SnapshotReference,
+    DocumentReference, OlderRelease, PackageHistory, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA,
+    REGISTRY_SNAPSHOT_SCHEMA, RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin,
+    SnapshotReference,
 };
 pub use tlpdb::TlpdbIndex;
+pub use trust::REGISTRY_SIGNED_SCHEMA;
 
-pub(crate) use inputs::has_registry_inputs;
+pub(crate) use inputs::{font_provider, has_registry_inputs};
 pub(crate) use language::locked_languages;
 pub(crate) use model::is_texmf_runfile;
 pub(crate) use resolution::{normalized_consumer_requirements, resolved_from};
 pub(crate) use snapshot::{PackageRequest, validate_artifacts};
 pub(crate) use tlpdb::locate_tlpdb;
+pub(crate) use trust::{
+    DEFAULT_REGISTRY, PublicKey, SigningKey, check_current, read_local_root, read_signed_root,
+    sign_root, unix_time,
+};

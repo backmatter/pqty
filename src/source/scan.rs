@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::source::parser::{ParsedCommand, beamer_theme_prefix, scan_commands, split_names};
+use crate::source::requests::{font_name, library_files};
 use crate::source::resolve::{
     canonical_or_original, digest_bytes, enqueue_source_file, normalize_project_path,
     read_source_file, resolve_tex_input, resolve_with_extensions,
@@ -279,6 +280,9 @@ fn handle_command(
     queue: &mut VecDeque<(VirtualPath, Option<Vec<u8>>)>,
 ) -> Result<(), PqtyError> {
     let source = ScanContext::source_location(current_path, line);
+    for name in library_files(command) {
+        push_request(context, InputKind::Library, name, &source);
+    }
     match command.name.as_str() {
         "documentclass" => {
             handle_document_class(tree, context, current_path, &source, command, queue)?;
@@ -331,9 +335,31 @@ fn handle_command(
                 .themes
                 .push((current_path.clone(), source, command.clone()));
         }
-        _ => {}
+        _ => {
+            if let Some(name) = font_name(command)
+                && resolve_with_extensions(tree, current_path, name, &["otf", "ttf"])?.is_none()
+            {
+                push_request(context, InputKind::Font, name.to_string(), &source);
+            }
+        }
     }
     Ok(())
+}
+
+/// Record a request that no project file answers, once.
+fn push_request(context: &mut ScanContext, kind: InputKind, name: String, source: &Location) {
+    let known = context
+        .inputs
+        .iter()
+        .any(|input| input.name == name && input.kind == kind);
+    if !known {
+        context.inputs.push(InputRecord {
+            kind,
+            name,
+            resolved_path: None,
+            source: source.clone(),
+        });
+    }
 }
 
 fn handle_document_class(

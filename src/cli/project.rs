@@ -16,11 +16,13 @@ const CONFIG: &str = "pqty.toml";
 pub(super) fn add(
     selection: &RegistrySelection,
     registry: Option<&str>,
+    key: Option<&str>,
     explicit_snapshot: bool,
     names: &[String],
 ) -> Result<(), PqtyError> {
     let client = selection.client()?;
-    let (_, snapshot, document) = client.open(selection.snapshot.as_deref())?;
+    let document = client.open(selection.snapshot.as_deref())?;
+    let snapshot = &document.snapshot;
     let mut added = Vec::new();
     for name in names {
         let request = PackageRequest::parse(name)?;
@@ -32,11 +34,10 @@ pub(super) fn add(
             );
             continue;
         }
-        if document.packages.get(&request.name) != Some(&release)
-            && let Some(reason) = client
-                .history(&request.name)?
-                .withdrawn
-                .get(&release.sequence)
+        if let Some(reason) = document
+            .older
+            .get(&request.name)
+            .and_then(|older| older.get(&release.sequence)?.withdrawn.as_ref())
         {
             eprintln!(
                 "pqty: {} {} is withdrawn: {reason}",
@@ -52,11 +53,16 @@ pub(super) fn add(
         let table = table(config, "registry")?;
         if let Some(registry) = registry {
             table["index"] = value(registry);
+            if let Some(key) = key {
+                table["key"] = value(key);
+            } else {
+                table.remove("key");
+            }
         }
         // Without a recorded snapshot, an unrelated edit could later move
         // every package to a newer one.
         if explicit_snapshot || !table.contains_key("snapshot") {
-            table["snapshot"] = value(&snapshot);
+            table["snapshot"] = value(snapshot);
         }
         let packages = self::table(config, "packages")?;
         for (name, version) in &added {
@@ -93,7 +99,8 @@ pub(super) fn update(
     current: Option<&str>,
 ) -> Result<(), PqtyError> {
     let client = selection.client()?;
-    let (_, snapshot, document) = client.open(selection.snapshot.as_deref())?;
+    let document = client.open(selection.snapshot.as_deref())?;
+    let snapshot = &document.snapshot;
     for request in &selection.packages {
         client.release(&document, request)?;
     }
@@ -101,7 +108,7 @@ pub(super) fn update(
         println!("already at snapshot {snapshot}");
     } else {
         edit(|config| {
-            table(config, "registry")?["snapshot"] = value(&snapshot);
+            table(config, "registry")?["snapshot"] = value(snapshot);
             Ok(())
         })?;
         println!("moved to snapshot {snapshot}; run `pqty lock` to apply it");
@@ -122,7 +129,7 @@ pub(super) fn update(
 
 /// Find packages by name, description, or shipped filename.
 pub(super) fn search(selection: &RegistrySelection, query: &str) -> Result<(), PqtyError> {
-    let (_, _, document) = selection.client()?.open(selection.snapshot.as_deref())?;
+    let document = selection.client()?.open(selection.snapshot.as_deref())?;
     let query = query.to_lowercase();
     let mut matches = document
         .packages
@@ -201,9 +208,9 @@ fn stem(file: &str) -> &str {
 pub(super) fn info(selection: &RegistrySelection, name: &str) -> Result<(), PqtyError> {
     let request = PackageRequest::parse(name)?;
     let client = selection.client()?;
-    let (_, snapshot, document) = client.open(selection.snapshot.as_deref())?;
+    let document = client.open(selection.snapshot.as_deref())?;
+    let snapshot = &document.snapshot;
     let release = client.release(&document, &request)?;
-    let history = client.history(&request.name)?;
     println!("{} {}", request.name, release.version);
     if !release.description.is_empty() {
         println!("{}", release.description);
@@ -241,18 +248,22 @@ pub(super) fn info(selection: &RegistrySelection, name: &str) -> Result<(), Pqty
         println!("  ... and {} more", release.files.len() - 20);
     }
     println!("versions:");
-    for published in history.releases.iter().rev() {
-        let withdrawn = history
+    let current = &document.packages[&request.name];
+    println!("  {}", current.version);
+    for older in document
+        .older
+        .get(&request.name)
+        .into_iter()
+        .flat_map(|releases| releases.values().rev())
+    {
+        let withdrawn = older
             .withdrawn
-            .get(&published.sequence)
+            .as_ref()
             .map_or_else(String::new, |reason| format!(" (withdrawn: {reason})"));
-        println!(
-            "  {} published {}{withdrawn}",
-            published.version, published.published
-        );
+        println!("  {}{withdrawn}", older.version);
     }
     let results = client
-        .compatibility(&snapshot)
+        .compatibility(snapshot)
         .and_then(|value| serde_json::from_value::<Compatibility>(value).ok())
         .map(|results| results.of(&request.name))
         .unwrap_or_default();

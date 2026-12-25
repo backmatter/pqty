@@ -11,3 +11,11 @@ format = "file"
 sha256 = "08bdb2c28523c0599e87845a30e65953c8d9122fd62bec010e4fb74f12558ad8"
 size = 39282
 files = ["PhDThesisPSnPDF.cls"]
+
+# The license asks for its text to accompany every copy.
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/kks32/phd-thesis-template/8d6c2d59790d93ef58e50f908d98d49e00b4fb1d/LICENSE"]
+format = "file"
+sha256 = "ffcf271ad1e6b39c1aec682b447ee471fe4cb017042fbb4160260c26e6825c2b"
+size = 1081
+files = [{ from = "LICENSE", to = "tex/latex/phd-thesis-psnpdf/phd-thesis-psnpdf-LICENSE.txt" }]

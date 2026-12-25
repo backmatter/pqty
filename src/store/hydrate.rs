@@ -1,3 +1,4 @@
+use crate::source::{font_name, library_files};
 use crate::store::install::stored_file_digest;
 use crate::store::object::{
     emit_hydration_download_plan, load_store_manifest, materialize_provider,
@@ -11,8 +12,8 @@ use std::path::Path;
 
 use crate::{
     LockFile, LockStage, MAX_CLOSURE_EXPANDED_BYTES, PackageRegistry, ParsedCommand, PqtyError,
-    beamer_theme_prefix, canonical_or_original, resolved_from, scan_commands, split_names,
-    validate_materialized_lock,
+    beamer_theme_prefix, canonical_or_original, font_provider, resolved_from, scan_commands,
+    split_names, validate_materialized_lock,
 };
 
 /// Resolve package bytes into the shared store and fill all integrity/file
@@ -113,6 +114,9 @@ pub fn hydrate_lock(
         )));
     }
     reject_shadowed_files(lock, index)?;
+    for (package, font) in &discovery.missing_fonts {
+        eprintln!("pqty: {package} uses {}", missing_font(font));
+    }
     lock.stage = LockStage::Exact;
     if let Err(error) = validate_materialized_lock(lock) {
         lock.stage = LockStage::Resolved;
@@ -121,15 +125,24 @@ pub fn hydrate_lock(
     Ok(report)
 }
 
+/// How to say that a font has to come from the computer.
+pub(crate) fn missing_font(name: &str) -> String {
+    format!(
+        "the font \"{name}\", which no package ships under this name; the document needs it installed on the computer"
+    )
+}
+
+fn is_community(index: &impl PackageRegistry, provider: &str) -> bool {
+    index
+        .release(provider)
+        .is_some_and(|release| release.origin == crate::ReleaseOrigin::Community)
+}
+
 /// TeX searches a tree by basename, so a community package and another provider
 /// shipping the same source filename would leave the winner to directory order.
 /// TeX Live's own duplicates keep the behaviour they have there.
 fn reject_shadowed_files(lock: &LockFile, index: &impl PackageRegistry) -> Result<(), PqtyError> {
-    let community = |provider: &str| {
-        index
-            .release(provider)
-            .is_some_and(|release| release.origin == crate::ReleaseOrigin::Community)
-    };
+    let community = |provider: &str| is_community(index, provider);
     let mut owners = BTreeMap::<&str, &str>::new();
     let mut entries = lock.closure.iter().collect::<Vec<_>>();
     entries.sort_by_key(|entry| !community(&entry.provider));
@@ -166,7 +179,18 @@ struct RuntimeFileIndex {
     closure: BTreeMap<String, String>,
     by_name: BTreeMap<String, Vec<(String, String)>>,
     by_path: BTreeMap<String, (String, String)>,
-    requests: BTreeMap<String, Vec<Vec<String>>>,
+    requests: BTreeMap<String, RuntimeRequests>,
+    /// Fonts that registry packages name and no provider ships, by package.
+    missing_fonts: BTreeSet<(String, String)>,
+}
+
+/// What one runtime file asks for.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RuntimeRequests {
+    /// Alternative filenames per request.
+    files: Vec<Vec<String>>,
+    /// Font names.
+    fonts: BTreeSet<String>,
 }
 
 impl RuntimeFileIndex {
@@ -216,7 +240,11 @@ impl RuntimeFileIndex {
         Ok(())
     }
 
-    fn parsed_requests(&mut self, digest: &str, store: &Path) -> Result<&[Vec<String>], PqtyError> {
+    fn parsed_requests(
+        &mut self,
+        digest: &str,
+        store: &Path,
+    ) -> Result<&RuntimeRequests, PqtyError> {
         if !self.requests.contains_key(digest) {
             let digest_hex = stored_file_digest(digest)?;
             let path = store.join(&digest_hex[..2]).join(digest_hex);
@@ -236,11 +264,16 @@ pub(super) fn literal_requests(path: &str, bytes: &[u8]) -> Vec<Vec<String>> {
     if !is_scannable_runtime_path(path) {
         return Vec::new();
     }
-    parse_runtime_requests(&String::from_utf8_lossy(bytes))
+    parse_runtime_requests(&String::from_utf8_lossy(bytes)).files
 }
 
-fn parse_runtime_requests(text: &str) -> Vec<Vec<String>> {
-    scan_commands(text)
+fn parse_runtime_requests(text: &str) -> RuntimeRequests {
+    let commands = scan_commands(text);
+    let fonts = commands
+        .iter()
+        .filter_map(|(_, command)| font_name(command).map(ToString::to_string))
+        .collect();
+    let files = commands
         .into_iter()
         .flat_map(|(_, command)| {
             runtime_file_requests(&command)
@@ -264,7 +297,8 @@ fn parse_runtime_requests(text: &str) -> Vec<Vec<String>> {
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .collect()
+        .collect();
+    RuntimeRequests { files, fonts }
 }
 
 fn initial_runtime_queue(lock: &LockFile, files: &RuntimeFileIndex) -> VecDeque<String> {
@@ -338,7 +372,8 @@ fn discover_from_runtime_queue(
         // Re-evaluate requests against the current file index on every round;
         // only reading and parsing immutable bytes is cached.
         files.parsed_requests(&digest, store_dir)?;
-        for candidates in &files.requests[&digest] {
+        let requests = &files.requests[&digest];
+        for candidates in &requests.files {
             let mut found_locked = false;
             for candidate in candidates {
                 if let Some(paths) = files.by_name.get(candidate) {
@@ -360,6 +395,24 @@ fn discover_from_runtime_queue(
                 discovery.files.insert(runtime_request.clone());
             }
         }
+        // TeX Live packages name fonts for systems they adapt to. A package
+        // from outside it names what its documents are set in.
+        if !is_community(index, &owner) {
+            continue;
+        }
+        for font in &requests.fonts {
+            match font_provider(index, font, |provider| files.closure.contains_key(provider)) {
+                Some((provider, file)) if !files.closure.contains_key(&provider) => {
+                    let discovery = discovered.entry(provider).or_default();
+                    discovery.parents.insert(owner.clone());
+                    discovery.files.insert(file);
+                }
+                Some(_) => {}
+                None => {
+                    files.missing_fonts.insert((owner.clone(), font.clone()));
+                }
+            }
+        }
     }
     Ok(discovered)
 }
@@ -371,6 +424,16 @@ struct RuntimeProviderDiscovery {
 }
 
 fn runtime_file_requests(command: &ParsedCommand) -> Vec<(String, &'static [&'static str])> {
+    let mut requests = named_file_requests(command);
+    requests.extend(
+        library_files(command)
+            .into_iter()
+            .map(|file| (file, &[][..])),
+    );
+    requests
+}
+
+fn named_file_requests(command: &ParsedCommand) -> Vec<(String, &'static [&'static str])> {
     match command.name.as_str() {
         "input" => command
             .required
@@ -424,7 +487,6 @@ fn add_runtime_providers(
     index: &impl PackageRegistry,
     discovered: BTreeMap<String, RuntimeProviderDiscovery>,
 ) -> usize {
-    let registry_id = index.registry().id;
     let mut closure = std::mem::take(&mut lock.closure)
         .into_iter()
         .map(|entry| (entry.provider.clone(), entry))
@@ -445,7 +507,7 @@ fn add_runtime_providers(
                 }
             }
         } else if index.package(&provider).is_some() {
-            let mut entry = resolved_from(index, &provider, &registry_id);
+            let mut entry = resolved_from(index, &provider);
             entry.requested_by.extend(discovery.parents);
             entry.runtime_requests.extend(discovery.files);
             eprintln!(
@@ -475,7 +537,7 @@ fn add_runtime_providers(
                     entry.requested_by.push(provider.clone());
                 }
             } else {
-                let mut entry = resolved_from(index, &dependency, &registry_id);
+                let mut entry = resolved_from(index, &dependency);
                 entry.requested_by.push(provider.clone());
                 closure.insert(dependency.clone(), entry);
                 queue.push_back(dependency);
@@ -496,7 +558,6 @@ pub(crate) fn add_trace_providers(
     index: &impl PackageRegistry,
     providers: BTreeMap<String, BTreeSet<String>>,
 ) {
-    let registry_id = index.registry().id;
     let mut closure = std::mem::take(&mut lock.closure)
         .into_iter()
         .map(|entry| (entry.provider.clone(), entry))
@@ -504,7 +565,7 @@ pub(crate) fn add_trace_providers(
     let mut queue = VecDeque::new();
 
     for (provider, requests) in providers {
-        let mut entry = resolved_from(index, &provider, &registry_id);
+        let mut entry = resolved_from(index, &provider);
         entry.direct = true;
         entry.runtime_requests.extend(requests);
         closure.insert(provider.clone(), entry);
@@ -529,7 +590,7 @@ pub(crate) fn add_trace_providers(
                     entry.requested_by.sort();
                 }
             } else {
-                let mut entry = resolved_from(index, &dependency, &registry_id);
+                let mut entry = resolved_from(index, &dependency);
                 entry.requested_by.push(provider.clone());
                 closure.insert(dependency.clone(), entry);
                 queue.push_back(dependency);
@@ -558,8 +619,8 @@ mod tests {
         let requests = cache
             .parsed_requests(&digest, store.path())
             .unwrap()
-            .to_vec();
-        assert_eq!(requests.len(), 2);
+            .clone();
+        assert_eq!(requests.files.len(), 2);
         let hex = stored_file_digest(&digest).unwrap();
         let path = store.path().join(&hex[..2]).join(hex);
         // Hits need no second read. Fresh operations still consult the store.
@@ -567,7 +628,7 @@ mod tests {
         fs::remove_file(path).unwrap();
         assert_eq!(
             cache.parsed_requests(&digest, store.path()).unwrap(),
-            requests
+            &requests
         );
         assert!(
             RuntimeFileIndex::default()

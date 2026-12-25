@@ -128,19 +128,20 @@ See [package serving](docs/package-serving.md).
 
 ## Packages from outside TeX Live
 
-TeX Live does not ship most conference and thesis styles. A
-[pqty registry](docs/registry-format.md) adds them to a TeX Live snapshot:
+TeX Live does not ship most conference and thesis styles. The
+[pqty registry](docs/registry-format.md) has them:
 
 ```sh
-pqty add neurips@2025 --registry https://registry.example
+pqty add neurips@2025
 pqty lock main.tex
 ```
 
 `pqty.toml` records the choice, and the lock records the exact download. pqty
 suggests such a package when a document needs one but never adds it by itself.
-No public registry is hosted yet. Its sources are in [`registry/`](registry/);
-the [format documentation](docs/registry-format.md#building-a-registry) shows
-how to build it into a local directory and use that.
+The registry index is signed; pqty refuses one that is changed or outdated.
+
+A package you need is missing? [Add it](docs/adding-a-package.md) with a pull
+request.
 
 ## Snapshots and offline use
 
@@ -200,8 +201,9 @@ patterns; hosts still provide the file transport and cache.
 
 Registry data, archives, locks, and traces are treated as untrusted input.
 pqty validates paths, identifiers, ownership, digests, sizes, redirects, and
-archive expansion before publishing content. HTTPS and hashes provide
-transport and content consistency, not publisher authentication.
+archive expansion before publishing content. The index of the pqty registry is
+signed. TeX Live metadata is protected by HTTPS, and by its digest once a lock
+or the caller records that; pqty does not verify TeX Live's own signatures.
 
 Store objects are immutable and corrupt content is quarantined. TEXMF
 replacement accepts a new or empty destination or a tree carrying pqty's
@@ -225,7 +227,7 @@ filesystem.
 Current limits:
 
 - scanning is conservative rather than a TeX interpreter;
-- registry backends are TeX Live `tlpdb` and the draft pqty registry format;
+- registry backends are TeX Live `tlpdb` and the pqty registry format;
 - environment fingerprints cover packages, not engine binaries, formats,
   external tools, or system fonts;
 - lock and trace JSON inputs are limited to 64 MiB;
@@ -236,7 +238,9 @@ Current limits:
 - [Architecture](docs/architecture.md)
 - [Complete CLI and configuration reference](docs/cli.md)
 - [Rust API overview](docs/rust-api.md)
-- [Registry format](docs/registry-format.md)
+- [Registry format](docs/registry-format.md) and
+  [how to add a package](docs/adding-a-package.md)
+- [Decisions](docs/adr/)
 - [Lock format](docs/lockfile-schema.md)
 - [Environment format](docs/environment-schema.md)
 - [Trace format](docs/trace-schema.md)

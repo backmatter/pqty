@@ -18,3 +18,11 @@ format = "file"
 sha256 = "306fd454cf40771bee01293eeb98d2c1cd5f4e11ed0cd7296b335f354fc45206"
 size = 26969
 files = ["tmlr.bst"]
+
+# The license asks for its text to accompany every copy.
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/JmlrOrg/tmlr-style-file/7bf90efe3a0debbba703c05c43f3ff7e4d4a2992/LICENSE"]
+format = "file"
+sha256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+size = 11357
+files = [{ from = "LICENSE", to = "tex/latex/tmlr/tmlr-LICENSE.txt" }]

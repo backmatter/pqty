@@ -139,7 +139,7 @@ impl PackageManifest {
     /// Rejects mismatched registry, provider metadata or declared runtime files.
     pub fn validate_against(&self, index: &impl PackageRegistry) -> Result<(), PqtyError> {
         self.validate()?;
-        let expected = resolved_from(index, &self.provider, &index.registry().id);
+        let expected = resolved_from(index, &self.provider);
         let metadata = index
             .package(&self.provider)
             .ok_or_else(|| invalid("unknown package provider"))?;
@@ -148,7 +148,7 @@ impl PackageManifest {
             .iter()
             .map(|path| normalize_runfile(path).1)
             .collect::<BTreeSet<_>>();
-        if self.registry != index.registry()
+        if self.registry != index.registry_of(&self.provider)
             || self.version != expected.version
             || self.container_checksum != metadata.container_checksum
             || self.container_size != metadata.container_size
@@ -240,11 +240,11 @@ pub fn prepare_package(
         .filter(|package| package.belongs_to_package_layer())
         .ok_or_else(|| invalid(format!("unknown runtime provider {provider}")))?;
     let _guard = super::transaction::FileGuard::store(store)?;
-    let registry = index.registry();
+    let registry = index.registry_of(provider);
     let key = hex::encode(Sha256::digest(serde_json::to_vec(&(&registry, provider))?));
     let cached = store.join("prepared").join(format!("{key}.json"));
     // A remote checksum fixes content independently of ambient local files.
-    if matches!(source, PackageByteSource::Remote { .. })
+    if matches!(source.of_provider(false), PackageByteSource::Remote { .. })
         && metadata.container_checksum.is_some()
         && let Some(manifest) = read_cached(&cached)?
     {
@@ -270,7 +270,7 @@ pub fn prepare_package(
     if report.missing > 0 {
         return Err(invalid("provider is missing registry-declared files"));
     }
-    let expected = resolved_from(index, provider, &registry.id);
+    let expected = resolved_from(index, provider);
     let files = materialized
         .files
         .into_iter()

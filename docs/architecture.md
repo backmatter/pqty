@@ -67,8 +67,9 @@ independent package version ranges. It:
 5. records why each provider entered the closure.
 
 A [pqty registry](registry-format.md) snapshot is read into the same index. It
-contains a complete TeX Live snapshot and packages from outside it, so a lock
-still pins exactly one registry. Community packages take part in file lookup
+contains a complete TeX Live snapshot and packages from outside it. If the
+project names a TeX Live database, that one supplies the distribution instead,
+and only the selected packages of the snapshot join it. Community packages take part in file lookup
 only when the project selected them; otherwise the index keeps them as
 suggestions. Releases name their own artifacts, which replace the tlnet
 container convention.

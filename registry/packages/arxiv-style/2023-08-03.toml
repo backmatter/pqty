@@ -11,3 +11,11 @@ format = "file"
 sha256 = "5ca551dbda41573265dd8c1e9c983ba9729f7d4070a9f1503dd8c7fd65d1dc46"
 size = 7642
 files = ["arxiv.sty"]
+
+# The license asks for its text to accompany every copy.
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/kourgeorge/arxiv-style/920514696f6e7270cab0558fd97c44515c63b4c4/License.txt"]
+format = "file"
+sha256 = "30341c1894f9f766c1969a808d8e81d46d88108456571f4dc0f1f2937a3f6c84"
+size = 1068
+files = [{ from = "License.txt", to = "tex/latex/arxiv-style/arxiv-style-LICENSE.txt" }]

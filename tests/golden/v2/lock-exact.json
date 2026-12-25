@@ -98,7 +98,7 @@
     {
       "id": "fixture",
       "kind": "pqty",
-      "metadata_digest": "sha256:f8e60db4baa31dcbf7ff42ddd50d5444282d42aa1db6605d369e097b4f52a16c",
+      "metadata_digest": "sha256:d84274498deef4bc6692b266f40defdb07da63fa71ab1cf05035be4adb73394f",
       "snapshot": "2026-07-26",
       "url": "https://registry.example"
     }
@@ -107,7 +107,7 @@
   "schema": "pqty.lock/v2",
   "selections": [
     {
-      "digest": "sha256:93f150db095c4bf5a5f230b0bc02cc8300a38a00155e42958532d43f7504f896",
+      "digest": "sha256:ef2810fefe56993ad620bee38d2f84fdcc9dcf1e51346ef2b7a88eeb1c5bc1ab",
       "package": "venue",
       "sequence": 2,
       "version": "2026"

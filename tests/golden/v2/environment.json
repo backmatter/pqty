@@ -19,7 +19,7 @@
       "tds_path": "tex/latex/venue/venue_2026.sty"
     }
   ],
-  "fingerprint": "sha256:2267ba516df93de4a53776d381df2405316eb7d4430acc18d51ae1204736aebd",
+  "fingerprint": "sha256:db6b2ff9a5b3c4571f8f56a507d0e0f9a8377de84eff506ad482b0651a9dd127",
   "font_maps": [
     "base.map"
   ],
@@ -76,7 +76,7 @@
     {
       "id": "fixture",
       "kind": "pqty",
-      "metadata_digest": "sha256:f8e60db4baa31dcbf7ff42ddd50d5444282d42aa1db6605d369e097b4f52a16c",
+      "metadata_digest": "sha256:d84274498deef4bc6692b266f40defdb07da63fa71ab1cf05035be4adb73394f",
       "snapshot": "2026-07-26",
       "url": "https://registry.example"
     }

@@ -37,7 +37,6 @@ fn literal_name(name: &str) -> bool {
 pub(super) fn resolve_graphics(
     lock: &mut LockFile,
     index: &impl PackageRegistry,
-    registry_id: &str,
     closure: &mut BTreeMap<String, ResolvedPackage>,
     queue: &mut VecDeque<String>,
 ) {
@@ -87,7 +86,7 @@ pub(super) fn resolve_graphics(
         let (provider, path) = &candidates[0];
         let entry = closure
             .entry(provider.clone())
-            .or_insert_with(|| resolved_from(index, provider, registry_id));
+            .or_insert_with(|| resolved_from(index, provider));
         entry.direct = true;
         if !entry.runtime_requests.contains(path) {
             entry.runtime_requests.push(path.clone());
@@ -98,10 +97,73 @@ pub(super) fn resolve_graphics(
     }
 }
 
+/// Add the libraries and fonts a project asks for.
+///
+/// A library file is loaded by the package it belongs to, so it only has to be
+/// followed to what it loads itself. A font without a provider is recorded:
+/// the document then depends on what is installed on the computer.
+pub(super) fn resolve_requests(
+    lock: &mut LockFile,
+    index: &impl PackageRegistry,
+    closure: &mut BTreeMap<String, ResolvedPackage>,
+    queue: &mut VecDeque<String>,
+) {
+    for input in &lock.inputs {
+        let found = match input.kind {
+            InputKind::Library => index
+                .provider_of_file(&input.name)
+                .map(|provider| (provider.to_string(), input.name.clone())),
+            InputKind::Font => {
+                let found = font_provider(index, &input.name, |provider| {
+                    closure.contains_key(provider)
+                });
+                if found.is_none() {
+                    lock.unresolved.push(UnresolvedRecord {
+                        kind: "font".into(),
+                        name: input.name.clone(),
+                        source: input.source.clone(),
+                        candidates: Vec::new(),
+                    });
+                }
+                found
+            }
+            _ => None,
+        };
+        let Some((provider, file)) = found else {
+            continue;
+        };
+        let entry = closure
+            .entry(provider.clone())
+            .or_insert_with(|| resolved_from(index, &provider));
+        entry.direct = true;
+        if !entry.runtime_requests.contains(&file) {
+            entry.runtime_requests.push(file);
+        }
+        if !queue.contains(&provider) {
+            queue.push_back(provider);
+        }
+    }
+}
+
+/// The provider of a font and one of its files. Packages that ship the same
+/// family are interchangeable here, so one that is already `used` wins, and
+/// otherwise the first by name.
+pub(crate) fn font_provider(
+    index: &impl PackageRegistry,
+    name: &str,
+    used: impl Fn(&str) -> bool,
+) -> Option<(String, String)> {
+    let providers = index.providers_of_font(name);
+    providers
+        .iter()
+        .find(|(provider, _)| used(provider))
+        .or(providers.first())
+        .cloned()
+}
+
 pub(super) fn resolve_inputs(
     lock: &mut LockFile,
     index: &impl PackageRegistry,
-    registry_id: &str,
     closure: &mut BTreeMap<String, ResolvedPackage>,
     queue: &mut VecDeque<String>,
 ) {
@@ -125,7 +187,7 @@ pub(super) fn resolve_inputs(
         if let [(provider, path)] = candidates.as_slice() {
             let entry = closure
                 .entry(provider.clone())
-                .or_insert_with(|| resolved_from(index, provider, registry_id));
+                .or_insert_with(|| resolved_from(index, provider));
             entry.direct = true;
             if !entry.runtime_requests.contains(path) {
                 entry.runtime_requests.push(path.clone());

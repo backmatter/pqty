@@ -268,34 +268,34 @@ fn validate_convergence_registry(
     lock: &LockFile,
     index: &impl PackageRegistry,
 ) -> Result<(), PqtyError> {
-    let current = index.registry();
-    let locked = lock
-        .registries
-        .iter()
-        .find(|registry| registry.id == current.id)
-        .ok_or_else(|| {
-            PqtyError::Usage(format!(
-                "registry {} is not present in the lock; convergence cannot change registries",
-                current.id
-            ))
+    for current in index.registries() {
+        let locked = lock
+            .registries
+            .iter()
+            .find(|registry| registry.id == current.id)
+            .ok_or_else(|| {
+                PqtyError::Usage(format!(
+                    "registry {} is not present in the lock; convergence cannot change registries",
+                    current.id
+                ))
+            })?;
+        let locked_digest = locked.metadata_digest.as_deref().ok_or_else(|| {
+            PqtyError::Usage(
+                "lock has no registry metadata digest; recreate it with `pqty lock` before converging"
+                    .to_string(),
+            )
         })?;
-    let locked_digest = locked.metadata_digest.as_deref().ok_or_else(|| {
-        PqtyError::Usage(
-            "lock has no registry metadata digest; recreate it with `pqty lock` before converging"
-                .to_string(),
-        )
-    })?;
-    let current_digest = current
-        .metadata_digest
-        .as_deref()
-        .ok_or_else(|| PqtyError::Usage("selected registry has no metadata digest".to_string()))?;
-    if locked.kind != current.kind
-        || locked.snapshot != current.snapshot
-        || locked_digest != current_digest
-    {
-        return Err(PqtyError::Usage(format!(
-            "selected registry metadata does not match the locked snapshot\n  locked:  {locked_digest}\n  selected: {current_digest}"
-        )));
+        let current_digest = current.metadata_digest.as_deref().ok_or_else(|| {
+            PqtyError::Usage("selected registry has no metadata digest".to_string())
+        })?;
+        if locked.kind != current.kind
+            || locked.snapshot != current.snapshot
+            || locked_digest != current_digest
+        {
+            return Err(PqtyError::Usage(format!(
+                "selected registry metadata does not match the locked snapshot\n  locked:  {locked_digest}\n  selected: {current_digest}"
+            )));
+        }
     }
     Ok(())
 }

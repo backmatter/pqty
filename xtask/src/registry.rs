@@ -32,12 +32,110 @@ const FORMATS: [(&str, &str, &[&str]); 3] = [
     ("lualatex", "luahbtex", &["lualatex.ini"]),
 ];
 
+/// The paper that a change of the registry code, but of no entry, builds.
+const SMOKE_PAPER: &str = "neurips-2025";
+
 /// Build the test papers in `registry/papers`, or the selected ones, from
 /// nothing but the registry. A complete run records the results.
-pub(crate) fn verify(selected: &[String]) -> Result<()> {
+///
+/// `--changed-since REF` selects the papers of the entries that differ from a
+/// Git revision. `--published DIR` tests an already built registry and records
+/// the results in it.
+pub(crate) fn verify(arguments: &[String]) -> Result<()> {
     let harness = Harness::new()?;
-    let papers = papers(&harness.repo.join("registry/papers"), selected)?;
-    build_papers(&harness, &papers, selected.is_empty())
+    let root = harness.repo.join("registry");
+    let (mut since, mut published, mut selected) = (None, None, Vec::new());
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let mut value = || {
+            arguments
+                .next()
+                .ok_or_else(|| message(format!("{argument} needs a value")))
+        };
+        match argument.as_str() {
+            "--changed-since" => since = Some(value()?),
+            "--published" => published = Some(PathBuf::from(value()?)),
+            paper => selected.push(paper.to_string()),
+        }
+    }
+    let every = papers(&root.join("papers"), &[])?;
+    require_paper_per_release(&root, &every)?;
+    if let Some(since) = since {
+        selected.extend(changed_papers(&harness.repo, since, &every)?);
+        println!("xtask: selected {}", selected.join(", "));
+    }
+    let papers = papers(&root.join("papers"), &selected)?;
+    build_papers(&harness, &papers, published.as_deref(), selected.is_empty())
+}
+
+/// Every release that projects may still select has to be built by a paper.
+fn require_paper_per_release(root: &Path, papers: &[Paper]) -> Result<()> {
+    let mut untested = Vec::new();
+    for package in fs::read_dir(root.join("packages"))? {
+        let package = package?;
+        let name = package.file_name().to_string_lossy().into_owned();
+        for release in fs::read_dir(package.path())? {
+            let text = fs::read_to_string(release?.path())?;
+            let version = toml_string(&text, "version")
+                .ok_or_else(|| message(format!("a release of {name} has no version")))?;
+            let tested = papers
+                .iter()
+                .any(|paper| paper.packages.get(&name) == Some(&version));
+            if !tested && toml_string(&text, "withdrawn").is_none() {
+                untested.push(format!("{name} {version}"));
+            }
+        }
+    }
+    if untested.is_empty() {
+        Ok(())
+    } else {
+        untested.sort();
+        Err(message(format!(
+            "no paper in registry/papers uses {}",
+            untested.join(", ")
+        )))
+    }
+}
+
+/// Papers that differ from `since`, or that use a package that does.
+fn changed_papers(repo: &Path, since: &str, papers: &[Paper]) -> Result<Vec<String>> {
+    let mut command = Command::new("git");
+    command.current_dir(repo).args([
+        "diff",
+        "--name-only",
+        "--no-renames",
+        since,
+        "--",
+        "registry",
+    ]);
+    let changed = capture(&mut command)?;
+    let mut selected = Vec::new();
+    for path in changed.lines() {
+        let parts = path.split('/').collect::<Vec<_>>();
+        for paper in papers {
+            let affected = match parts.as_slice() {
+                [_, "papers", name, ..] => paper.name == *name,
+                [_, "packages", name, ..] => paper.packages.contains_key(*name),
+                [_, "registry.toml"] => true,
+                _ => false,
+            };
+            if affected && !selected.contains(&paper.name) {
+                selected.push(paper.name.clone());
+            }
+        }
+    }
+    if selected.is_empty() {
+        selected.push(SMOKE_PAPER.to_string());
+    }
+    Ok(selected)
+}
+
+/// The value of a top-level string in one of our own TOML files.
+fn toml_string(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .take_while(|line| !line.starts_with("[["))
+        .find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix('='))
+        .map(|value| value.trim().trim_matches('"').to_string())
 }
 
 /// Build published papers from arXiv without the style files their authors
@@ -51,37 +149,21 @@ pub(crate) fn verify_arxiv(selected: &[String]) -> Result<()> {
         .filter(|paper| selected.is_empty() || selected.contains(&paper.id))
         .map(|paper| paper.prepare(&harness.repo.join("target/arxiv")))
         .collect::<Result<Vec<_>>>()?;
-    build_papers(&harness, &papers, false)
+    build_papers(&harness, &papers, None, false)
 }
 
-fn build_papers(harness: &Harness, papers: &[Paper], record: bool) -> Result<()> {
+fn build_papers(
+    harness: &Harness,
+    papers: &[Paper],
+    published: Option<&Path>,
+    record: bool,
+) -> Result<()> {
     require_tools(&["pdflatex", "xelatex", "lualatex", "bibtex", "kpsewhich"])?;
     require_tools(&FORMATS.map(|(_, engine, _)| engine))?;
-    let source = harness.repo.join("registry");
-    let output = harness.repo.join("target/registry");
-    let snapshot = base_snapshot(&source)?;
-
-    // Always publish from scratch: this directory is only a test result, and
-    // an existing snapshot could not be changed.
-    if output.exists() {
-        fs::remove_dir_all(&output)?;
-    }
-    println!("xtask: publishing registry snapshot {snapshot}");
-    crate::command::run(
-        harness
-            .pqty()
-            .args(["--no-config", "--snapshot", &snapshot, "registry", "build"])
-            .arg("--source")
-            .arg(&source)
-            .arg("--output")
-            .arg(&output),
-    )?;
-    crate::command::run(
-        harness
-            .pqty()
-            .args(["--no-config", "registry", "check"])
-            .arg(&output),
-    )?;
+    let (output, snapshot) = match published {
+        Some(path) => (fs::canonicalize(path)?, latest_snapshot(path)?),
+        None => publish(harness)?,
+    };
 
     let texlive = TexLive::discover()?;
     let scratch = ScratchDir::new("registry")?;
@@ -123,12 +205,51 @@ fn build_papers(harness: &Harness, papers: &[Paper], record: bool) -> Result<()>
     }
 }
 
+/// Publish the registry sources into `target/registry`.
+fn publish(harness: &Harness) -> Result<(PathBuf, String)> {
+    let source = harness.repo.join("registry");
+    let output = harness.repo.join("target/registry");
+    let snapshot = base_snapshot(&source)?;
+    // Always publish from scratch: this directory is only a test result, and
+    // an existing snapshot could not be changed.
+    if output.exists() {
+        fs::remove_dir_all(&output)?;
+    }
+    println!("xtask: publishing registry snapshot {snapshot}");
+    crate::command::run(
+        harness
+            .pqty()
+            .args(["--no-config", "--snapshot", &snapshot, "registry", "build"])
+            .arg("--source")
+            .arg(&source)
+            .arg("--output")
+            .arg(&output),
+    )?;
+    crate::command::run(
+        harness
+            .pqty()
+            .args(["--no-config", "registry", "check"])
+            .arg(&output),
+    )?;
+    Ok((output, snapshot))
+}
+
+/// The newest snapshot of a published registry, signed or not.
+fn latest_snapshot(published: &Path) -> Result<String> {
+    let mut root: serde_json::Value = read_json(&published.join("registry.json"))?;
+    if let Some(signed) = root["signed"].as_str() {
+        root = serde_json::from_str(signed)?;
+    }
+    root["latest"]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| message("registry.json names no snapshot"))
+}
+
 /// The TeX Live date the registry sources pin, which names the snapshot.
 fn base_snapshot(source: &Path) -> Result<String> {
     let text = fs::read_to_string(source.join("registry.toml"))?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("snapshot = "))
-        .map(|value| value.trim().trim_matches('"').to_string())
+    toml_string(&text, "snapshot")
         .ok_or_else(|| message("registry.toml names no TeX Live snapshot"))
 }
 
@@ -137,6 +258,8 @@ struct Paper {
     name: String,
     project: PathBuf,
     main: String,
+    /// Selected packages with their versions.
+    packages: BTreeMap<String, String>,
 }
 
 fn papers(root: &Path, selected: &[String]) -> Result<Vec<Paper>> {
@@ -145,6 +268,16 @@ fn papers(root: &Path, selected: &[String]) -> Result<Vec<Paper>> {
         let entry = entry?;
         papers.push(Paper {
             name: entry.file_name().to_string_lossy().into_owned(),
+            packages: fs::read_to_string(entry.path().join("pqty.toml"))?
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, version)| {
+                    (
+                        name.trim().to_string(),
+                        version.trim().trim_matches('"').to_string(),
+                    )
+                })
+                .collect(),
             project: entry.path(),
             main: "main.tex".to_string(),
         });
@@ -214,6 +347,7 @@ impl ArxivPaper {
             name: self.id.clone(),
             project,
             main: self.main.clone(),
+            packages: self.packages.clone(),
         })
     }
 }

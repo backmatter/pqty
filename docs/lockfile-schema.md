@@ -32,8 +32,8 @@ Runtime convergence preserves the `exact` stage.
 | `schema`, `stage`, `generated_with` | Format, completeness, and producer. |
 | `root`, `sources` | Project paths and source digests. |
 | `document_class`, `loaded_classes`, `packages` | Source declarations. |
-| `inputs`, `bibliographies`, `graphics` | Project resources. |
-| `unresolved` | Declarations static scanning could not resolve. |
+| `inputs`, `bibliographies`, `graphics` | Project resources. `inputs` also has `tcolorbox` libraries and fonts called by name. |
+| `unresolved` | Declarations static scanning could not resolve, and fonts no package ships. |
 | `environment` | Known compatibility constraints. |
 | `registries` | Registry origin and exact metadata identity. |
 | `consumer_requirements` | Explicit provider and TDS-file requirements. |
@@ -95,16 +95,20 @@ scans them recursively, and resolves only their non-local loads.
 
 ## `pqty.lock/v2`
 
-A lock resolved against a [pqty registry](registry-format.md) uses
-`pqty.lock/v2`. Locks resolved against TeX Live directly remain
+A lock with packages from a [pqty registry](registry-format.md) uses
+`pqty.lock/v2`. Locks resolved against TeX Live alone remain
 `pqty.lock/v1`. The formats differ only here:
 
 | Field | v2 |
 | --- | --- |
-| `registries` | One entry of kind `pqty`, always with `snapshot` and `metadata_digest`. |
+| `registries` | One entry of kind `pqty`, always with `snapshot` and `metadata_digest`. If the project names a TeX Live database, its v1 entry comes first. |
 | `selections` | Packages the project selected: name, version, release number, and release digest. |
-| `closure[].version` | `<author version>#<release number>`. |
-| `closure[].source.artifacts` | URLs, format, checksum, size, and archive members of each download. Replaces `container_checksum` and `container_size`. |
+| `closure[].version` | `<author version>#<release number>` for packages from the pqty registry. |
+| `closure[].source.artifacts` | URLs, format, checksum, size, and archive members of each download from the pqty registry. Replaces `container_checksum` and `container_size`. |
+
+With both registries, `closure[].source.registry` says which one a package
+comes from, and `metadata_digest` of the pqty registry identifies its document
+without TeX Live packages.
 
 Because the lock carries its artifacts, `install` needs no registry metadata.
 `converge` and `require` reload the locked snapshot and selections and refuse
