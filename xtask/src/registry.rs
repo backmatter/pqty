@@ -21,6 +21,12 @@ const MAX_WORKERS: usize = 4;
 const FAILED_LOG: &str = ".failed.log";
 /// Packages an engine preloads into its format beyond what a document names.
 const FORMAT_PROVIDERS: [&str; 4] = ["latex", "l3kernel", "l3backend", "latex-firstaid-dev"];
+/// Packages with the fonts and settings an engine uses without being asked.
+const FONT_PROVIDERS: [&str; 3] = ["cm", "amsfonts", "texlive-scripts"];
+/// The map TeX Live puts first: it replaces the base PostScript fonts.
+const BASE_FONT_MAP: &str = "ps2pk35.map";
+/// How often a paper may ask for another file that only TeX itself notices.
+const MAX_ADDITIONS: usize = 40;
 /// Format name, engine binary, and the arguments `fmtutil` builds it with.
 const FORMATS: [(&str, &str, &[&str]); 3] = [
     (
@@ -586,6 +592,9 @@ impl Runner<'_> {
             .arg(&run.lock)
             .arg("--store")
             .arg(store);
+        for provider in FONT_PROVIDERS {
+            command.args(["--require-provider", provider]);
+        }
         run.step(&mut command, "lock")?;
         let lock: LockFile = read_json(&run.lock)?;
         result.packages = lock
@@ -606,21 +615,68 @@ impl Runner<'_> {
             }
         }
         run.install()?;
-        if let Err(first) = run.typeset("build") {
-            // Requests hidden behind macros only show up at run time. Find them
-            // with the full distribution, extend the lock, and build frozen.
+        if let Err(first) = run.typeset_with_additions("build") {
+            // Other requests hidden behind macros need a full distribution to
+            // show up. Find them there, extend the lock, and build frozen.
             run.converge().map_err(|error| {
                 message(format!("{first}; the runtime trace did not help: {error}"))
             })?;
-            let extended: LockFile = read_json(&run.lock)?;
-            result.converged = extended.closure.len().saturating_sub(lock.closure.len());
             run.install()?;
-            run.typeset("build-converged")?;
+            run.typeset_with_additions("build-converged")?;
         }
+        let extended: LockFile = read_json(&run.lock)?;
+        result.converged = extended.closure.len().saturating_sub(lock.closure.len());
         // Keep the scratch space small; failed papers stay until the end.
         fs::remove_dir_all(&run.work)?;
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+struct Environment {
+    #[serde(default)]
+    font_maps: Vec<String>,
+}
+
+fn find_file(directory: &Path, name: &str) -> Result<Option<PathBuf>> {
+    if !directory.is_dir() {
+        return Ok(None);
+    }
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            if let Some(found) = find_file(&path, name)? {
+                return Ok(Some(found));
+            }
+        } else if path.file_name().is_some_and(|file| file == name) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// The `pqty require` option and value for the first file TeX did not find.
+fn missing_request(log: &str) -> Option<(&'static str, String)> {
+    log.lines().find_map(|line| {
+        if let Some((_, rest)) = line.split_once("Error: File `") {
+            let (file, _) = rest.split_once("' not found")?;
+            return Some(("--file", file.to_string()));
+        }
+        if line.contains(" not loadable: ") {
+            // `! Font T1/cmr/m/n/10=ecrm1000 at 10.0pt not loadable: ...`
+            let (_, font) = line.rsplit_once('=')?;
+            return Some(("--file", format!("{}.tfm", font.split(' ').next()?)));
+        }
+        // `(file utmb8a.pfb): cannot open Type 1 font file for reading`
+        if let Some((start, _)) = line.split_once("): cannot open ") {
+            let (_, file) = start.rsplit_once("(file ")?;
+            return Some(("--file", file.to_string()));
+        }
+        // `(file ecrm1000): Font ecrm1000 at 600 not found`
+        let (_, font) = line.split_once("): Font ")?;
+        (font.starts_with("ec") || font.starts_with("tc"))
+            .then(|| ("--provider", "cm-super".to_string()))
+    })
 }
 
 struct PaperBuild<'a> {
@@ -652,11 +708,77 @@ impl PaperBuild<'_> {
             .arg(self.store)
             .arg("--out")
             .arg(&self.texmf);
-        self.step(&mut command, "install")
+        self.step(&mut command, "install")?;
+
+        // Use the font maps of the installed packages, not those of the host.
+        let environment = self.work.join("environment.json");
+        self.runner.harness.environment(&self.lock, &environment)?;
+        let environment: Environment = read_json(&environment)?;
+        let mut maps = Vec::new();
+        for map in
+            std::iter::once(BASE_FONT_MAP).chain(environment.font_maps.iter().map(String::as_str))
+        {
+            if let Some(path) = find_file(&self.texmf.join("fonts/map"), map)? {
+                maps.extend(fs::read(path)?);
+                maps.push(b'\n');
+            }
+        }
+        fs::create_dir_all(self.work.join("maps"))?;
+        fs::write(self.work.join("maps/pdftex.map"), maps)?;
+        Ok(())
+    }
+
+    /// Typeset, and add what TeX reports as missing to the lock, as texe does.
+    fn typeset_with_additions(&self, label: &str) -> Result<()> {
+        let mut requested = Vec::new();
+        loop {
+            let build = format!("{label}-{}", requested.len());
+            let Err(error) = self.typeset(&build) else {
+                return Ok(());
+            };
+            let logs = self.failed_logs()?;
+            let mut text = String::new();
+            for log in &logs {
+                text.push_str(&String::from_utf8_lossy(&fs::read(log)?));
+            }
+            let Some(request) = missing_request(&text)
+                .filter(|request| !requested.contains(request))
+                .filter(|_| requested.len() < MAX_ADDITIONS)
+            else {
+                return Err(error);
+            };
+            for log in logs {
+                fs::remove_file(log)?;
+            }
+            let mut command = self.pqty();
+            command
+                .arg("require")
+                .args([request.0, &request.1])
+                .arg("--lock")
+                .arg(&self.lock)
+                .arg("--store")
+                .arg(self.store);
+            self.step(&mut command, "require")
+                .map_err(|reason| message(format!("{error}; {reason}")))?;
+            self.install()?;
+            requested.push(request);
+        }
+    }
+
+    /// The kept output of failed steps.
+    fn failed_logs(&self) -> Result<Vec<PathBuf>> {
+        let mut logs = Vec::new();
+        for entry in fs::read_dir(&self.work)? {
+            let path = entry?.path();
+            if path.to_string_lossy().ends_with(FAILED_LOG) {
+                logs.push(path);
+            }
+        }
+        Ok(logs)
     }
 
     /// Only the project, the installed tree, and files that belong to the
-    /// engines are on the TeX and BibTeX search paths.
+    /// engines are on the search paths of TeX, `BibTeX`, and TeX fonts.
     fn typeset(&self, label: &str) -> Result<()> {
         let build = self.work.join(label);
         // `\include` writes next to its source, relative to the build directory.
@@ -670,9 +792,20 @@ impl PaperBuild<'_> {
                 .map(|path| recursive_path(path)),
         );
         let inputs = search_path(inputs)?;
+        let maps = search_path([
+            self.work.join("maps").into(),
+            recursive_path(&self.texmf),
+            OsString::new(),
+        ])?;
         let engine = |pass: &str| {
             let mut command = self.engine(&build);
             command.env("TEXINPUTS", &inputs);
+            for variable in ["TFMFONTS", "VFFONTS", "T1FONTS", "ENCFONTS"] {
+                command.env(variable, recursive_path(&self.texmf));
+            }
+            command
+                .env("TEXFONTMAPS", &maps)
+                .envs([("MKTEXTFM", "0"), ("MKTEXPK", "0")]);
             self.step(&mut command, &format!("{} {pass}", self.engine))
         };
         engine("pass 1")?;
