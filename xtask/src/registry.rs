@@ -676,6 +676,11 @@ fn missing_request(log: &str) -> Option<(&'static str, String)> {
             let (_, file) = start.rsplit_once("(file ")?;
             return Some(("--file", file.to_string()));
         }
+        // microtype stretches a font that is only there as a bitmap source.
+        // The message does not name it; the usual case is an EC font.
+        if line.contains("auto expansion is only possible with scalable") {
+            return Some(("--provider", "cm-super".to_string()));
+        }
         // `(file ecrm1000): Font ecrm1000 at 600 not found`
         let (_, font) = line.split_once("): Font ")?;
         (font.starts_with("ec") || font.starts_with("tc"))
