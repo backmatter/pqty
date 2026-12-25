@@ -27,6 +27,8 @@ files = ["Styles/neurips_2025.sty"]
 ```
 
 - **Name**: lowercase letters, digits, and hyphens. Names on CTAN are taken.
+- **Released**: the day the author published this version. It decides which
+  version `pqty add <name>` selects.
 - **Download**: from the author, over HTTPS, at an address whose content does
   not change. For GitHub, use the commit and not a branch:
   `https://raw.githubusercontent.com/<owner>/<repo>/<commit>/<file>`.
@@ -78,10 +80,35 @@ day after the merge, `pqty add <name>` finds it.
 
 ## Later
 
-- **New version**: add another file and another paper. Leave the old ones alone;
+- **New version**: add another file and another paper. A check looks for new
+  yearly styles every week, so you need not ask for one. Leave the old ones alone;
   a published release never changes.
 - **Mistake in a published entry**: add `<version>-2.toml` with `revision = 2`.
 - **Broken release**: set `withdrawn = "reason"`. It is no longer chosen by
   default, and papers that already use it keep working.
 - **Your package was added and you object, or want to maintain it**: open an
   issue. Copies are removed on request.
+
+## When the weekly check fails
+
+The job "Entries match their authors' files" of the
+[registry workflow](https://github.com/backmatter/pqty/actions/workflows/registry.yml)
+fails when an entry and its source differ. `cargo xtask registry upstream` shows
+the same list. It never changes an entry; that is up to a maintainer:
+
+- **A style for a new year is out**, or **the author has a newer file**: read the
+  changes and add the new version. If you do not want it, add the address and its
+  checksum to `known` in [`registry/upstream.json`](../registry/upstream.json).
+  The check then stays quiet until the file changes again.
+- **The download changed**: new users cannot install this release. Compare the
+  files. Add the new one as `<version>-2.toml` with `revision = 2`, and set
+  `withdrawn` in the old entry, whose checksum no longer matches anything.
+- **The download is gone**: look for the same file at another address of the
+  author and publish that with `revision = 2`. Otherwise set `withdrawn` and
+  remove its paper. Packages with a copy in the registry still install, so
+  these can wait.
+- **The author moved or removed a file**, or **a page no longer mentions it**: the
+  entry still works, but the check cannot see new versions. Update the
+  entry's next version or `upstream.json`.
+- **Could not check**: the host did not answer several times. Run the job again
+  before you act on it.

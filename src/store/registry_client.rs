@@ -327,17 +327,12 @@ impl RegistryClient {
         for selection in selections {
             let release = match document.packages.get(&selection.package) {
                 Some(release) if release.sequence == selection.sequence => release.clone(),
-                _ => self
-                    .history(&selection.package)?
-                    .releases
-                    .into_iter()
-                    .find(|release| release.sequence == selection.sequence)
-                    .ok_or_else(|| {
-                        usage(format!(
-                            "registry no longer has {} release {}",
-                            selection.package, selection.sequence
-                        ))
-                    })?,
+                _ => self.recorded(
+                    &selection.package,
+                    &selection.version,
+                    selection.sequence,
+                    &selection.digest,
+                )?,
             };
             if release.digest()? != selection.digest {
                 return Err(changed_release(&selection.package, &selection.version));
@@ -400,20 +395,49 @@ impl RegistryClient {
                 known.join(", ")
             )));
         };
-        let release = self
-            .history(&request.name)?
-            .releases
-            .into_iter()
-            .find(|release| release.sequence == sequence)
-            .filter(|release| release.digest().is_ok_and(|digest| digest == older.digest));
-        release.ok_or_else(|| changed_release(&request.name, version))
+        self.recorded(&request.name, version, sequence, &older.digest)
+    }
+
+    /// The release that a snapshot or a lock identifies by its digest. A cached
+    /// history is as good as a new one when it has that very record.
+    fn recorded(
+        &self,
+        name: &str,
+        version: &str,
+        sequence: u64,
+        digest: &str,
+    ) -> Result<Release, PqtyError> {
+        let find = |history: PackageHistory| {
+            history
+                .releases
+                .into_iter()
+                .find(|release| release.sequence == sequence)
+        };
+        let genuine = |release: &Release| release.digest().is_ok_and(|actual| actual == digest);
+        let cached = self
+            .cached_bytes(&history_path(name), MAX_HISTORY_BYTES)
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(find)
+            .filter(genuine);
+        if let Some(release) = cached {
+            return Ok(release);
+        }
+        let release = find(self.history(name)?)
+            .ok_or_else(|| usage(format!("registry no longer has {name} release {sequence}")))?;
+        if genuine(&release) {
+            Ok(release)
+        } else {
+            Err(changed_release(name, version))
+        }
     }
 
     /// The release history of one package. It is not signed: compare a record
     /// with the digest that a snapshot or a lock gives before using it.
     pub(crate) fn history(&self, name: &str) -> Result<PackageHistory, PqtyError> {
         validate_provider_identifier(name, "registry package")?;
-        let relative = format!("packages/{name}.json");
+        let relative = history_path(name);
         let history: PackageHistory = if self.offline && self.is_remote() {
             let bytes = self
                 .cached_bytes(&relative, MAX_HISTORY_BYTES)?
@@ -563,6 +587,10 @@ impl RegistryClient {
             Ok(())
         }
     }
+}
+
+fn history_path(name: &str) -> String {
+    format!("packages/{name}.json")
 }
 
 fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), PqtyError> {

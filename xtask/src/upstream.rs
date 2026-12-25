@@ -40,6 +40,8 @@ struct Page {
 #[derive(Deserialize)]
 struct Release {
     version: String,
+    #[serde(default)]
+    revision: usize,
     released: String,
     withdrawn: Option<String>,
     #[serde(rename = "artifact")]
@@ -107,7 +109,13 @@ fn packages(root: &Path) -> Result<Packages> {
                 .map_err(|error| message(format!("{}: {error}", path.display())))?;
             releases.push(release);
         }
-        releases.sort_by(|left, right| left.released.cmp(&right.released));
+        releases.sort_by(|left, right| {
+            (&left.released, &left.version, left.revision).cmp(&(
+                &right.released,
+                &right.version,
+                right.revision,
+            ))
+        });
         packages.insert(package.file_name().to_string_lossy().into_owned(), releases);
     }
     Ok(packages)
@@ -145,7 +153,7 @@ fn findings(
                 }
             }
         }
-        let Some(newest) = releases.last() else {
+        let Some(newest) = releases.iter().rfind(|release| release.withdrawn.is_none()) else {
             continue;
         };
         for download in &newest.artifacts {
@@ -364,6 +372,7 @@ mod tests {
     fn entry(name: &str, version: &str, url: &str) -> Packages {
         let release = Release {
             version: version.into(),
+            revision: 0,
             released: "2026-01-01".into(),
             withdrawn: None,
             artifacts: vec![Download {
@@ -408,6 +417,11 @@ mod tests {
             check(&[(ZIP, Answer::Failed("no route".into()))]),
             [format!("demo 2026: could not check {ZIP}: no route")]
         );
+
+        // A withdrawn release needs no attention any more.
+        let mut packages = packages;
+        packages.get_mut("demo").unwrap()[0].withdrawn = Some("gone".into());
+        assert!(super::tests::check(&packages, &Watches::default(), &[]).is_empty());
     }
 
     #[test]

@@ -239,6 +239,9 @@ fn fetch(
 ) -> Result<(), PqtyError> {
     let mut errors = Vec::new();
     let mut attempt = 0;
+    // Whether an author's host answered, but not with the recorded file. TeX Live
+    // containers have no member list, and nobody can select them away.
+    let mut refused = false;
     for url in &artifact.urls {
         if let Some(local) = local_path(url) {
             match copy_local(provider, artifact, &local, cache_path) {
@@ -274,6 +277,9 @@ fn fetch(
                     // The checksum decides what is acceptable, so a location
                     // that is gone or changed only means trying the next one.
                     if !failure.retryable {
+                        refused |= failure.answered
+                            && matches!(failure.error, PqtyError::Usage(_))
+                            && !artifact.members.is_empty();
                         break;
                     }
                 }
@@ -288,8 +294,15 @@ fn fetch(
             "offline mode requires cached content for package {provider}"
         )));
     }
+    let advice = if refused {
+        format!(
+            "\nIts author may have removed or replaced the file. Put a copy of it into the project and run `pqty remove {provider}`, or select another version from `pqty info {provider}`"
+        )
+    } else {
+        String::new()
+    };
     Err(PqtyError::Usage(format!(
-        "could not fetch package {provider} from its recorded location(s):\n  {}",
+        "could not fetch package {provider} from its recorded location(s):\n  {}{advice}",
         errors.join("\n  ")
     )))
 }
@@ -516,7 +529,7 @@ mod tests {
                 &ArtifactAccess {
                     cache_dir: &self.root.join("cache"),
                     offline: false,
-                    allow_insecure: false,
+                    allow_insecure: true,
                 },
                 &mut |path, reader| {
                     let mut text = String::new();
@@ -663,11 +676,56 @@ mod tests {
         download.artifact.urls = vec![gone.clone(), changed.clone()];
         let error = download.error();
         assert!(error.contains("checksum mismatch"), "{error}");
+        // Nothing here came from a host, so there is no author to blame.
+        assert!(!error.contains("Its author"), "{error}");
         assert_eq!(
             fs::read_dir(download.root.join("cache")).unwrap().count(),
             0
         );
         download.artifact.urls = vec![gone, changed, good];
         assert_eq!(download.read().unwrap()[0].1, "% demo");
+    }
+
+    #[test]
+    fn a_download_its_author_removed_or_replaced_says_what_to_do() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut request = String::new();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                while reader.read_line(&mut request).unwrap() > 2 {}
+                let answer = if request.starts_with("GET /gone") {
+                    "404 Not Found\r\nContent-Length: 0\r\n\r\n"
+                } else {
+                    "200 OK\r\nContent-Length: 8\r\n\r\n% longer"
+                };
+                write!(
+                    socket,
+                    "HTTP/1.1 {}",
+                    answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)
+                )
+                .unwrap();
+            }
+        });
+        let mut download = Download::new(ArtifactFormat::File, b"% demo", &[(STYLE, "demo.sty")]);
+        download.artifact.urls = vec![format!("{host}/gone"), format!("{host}/replaced")];
+        let error = download.error();
+        for expected in ["status 404", "larger file for demo", "`pqty remove demo`"] {
+            assert!(error.contains(expected), "{error}");
+        }
+
+        // Without a connection, the author is not the reason.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        download.artifact.urls = vec![
+            format!("http://{address}/demo.sty"),
+            "https://no-such-host.invalid/demo.sty".into(),
+        ];
+        let error = download.error();
+        assert!(!error.contains("Its author"), "{error}");
     }
 }

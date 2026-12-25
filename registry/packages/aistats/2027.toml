@@ -1,0 +1,12 @@
+version = "2027"
+released = "2026-09-15"
+description = "AISTATS conference paper style"
+homepage = "https://aistats.org"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://aistats.org/aistats2027/AISTATS2027PaperPack.zip"]
+format = "zip"
+sha256 = "aac31ecf2e41f5a2b7f21d00094bfc2fc1207c34d9f955e991b66f3dc98fdb9b"
+size = 182949
+files = ["AISTATS2027PaperPack/aistats2027.sty"]

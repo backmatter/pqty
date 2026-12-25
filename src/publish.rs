@@ -201,7 +201,7 @@ pub(crate) fn build(
     for (name, release) in imported {
         append_texlive(&mut histories, &name, release)?;
     }
-    let objects = add_community(
+    let (objects, newest) = add_community(
         source,
         &mut histories,
         &owners,
@@ -210,7 +210,7 @@ pub(crate) fn build(
         &mut report,
     )?;
 
-    let document = snapshot_document(&config.id, snapshot, &histories)?;
+    let document = snapshot_document(&config.id, snapshot, &histories, &newest)?;
     document.validate()?;
     report.packages = document.packages.len();
     if let Some((latest, reference)) = previous
@@ -281,8 +281,10 @@ pub(crate) fn build(
     Ok(report)
 }
 
-/// Add the releases described in `source` to the histories, and return the
-/// files the registry has to mirror.
+/// Add the releases described in `source` to the histories. Returns the files
+/// the registry has to mirror, and the release number of each package's newest
+/// version that is not withdrawn. Its author published that one last, which a
+/// corrected or late entry for an older version does not change.
 fn add_community(
     source: &Path,
     histories: &mut BTreeMap<String, PackageHistory>,
@@ -290,10 +292,11 @@ fn add_community(
     snapshot: &str,
     cache: &ArtifactCache,
     report: &mut BuildReport,
-) -> Result<Vec<Artifact>, PqtyError> {
+) -> Result<(Vec<Artifact>, BTreeMap<String, u64>), PqtyError> {
     let community = read_community(source, histories)?;
     report.community = community.len();
     let mut objects = Vec::new();
+    let mut newest = BTreeMap::new();
     let mut claimed = BTreeMap::new();
     for (name, versions) in community {
         for version in versions {
@@ -309,10 +312,13 @@ fn add_community(
             if version.redistributable {
                 objects.extend(release.artifacts.iter().cloned());
             }
-            append_community(histories, &name, &version, release)?;
+            let sequence = append_community(histories, &name, &version, release)?;
+            if version.withdrawn.is_none() {
+                newest.insert(name.clone(), sequence);
+            }
         }
     }
-    Ok(objects)
+    Ok((objects, newest))
 }
 
 /// Add a snapshot to the entry point.
@@ -876,7 +882,7 @@ fn append_community(
     name: &str,
     source: &PackageSource,
     release: Release,
-) -> Result<(), PqtyError> {
+) -> Result<u64, PqtyError> {
     let history = histories
         .entry(name.to_string())
         .or_insert_with(|| empty_history(name));
@@ -910,7 +916,7 @@ fn append_community(
         Some(reason) => history.withdrawn.insert(sequence, reason.clone()),
         None => history.withdrawn.remove(&sequence),
     };
-    Ok(())
+    Ok(sequence)
 }
 
 fn empty_history(name: &str) -> PackageHistory {
@@ -947,12 +953,19 @@ fn snapshot_document(
     registry: &str,
     snapshot: &str,
     histories: &BTreeMap<String, PackageHistory>,
+    newest: &BTreeMap<String, u64>,
 ) -> Result<RegistrySnapshot, PqtyError> {
     let mut packages = BTreeMap::new();
     let mut superseded = BTreeMap::<String, Vec<String>>::new();
     let mut older = BTreeMap::new();
     for (name, history) in histories {
-        let Some(current) = history.current() else {
+        let newest = newest.get(name).and_then(|sequence| {
+            history
+                .releases
+                .iter()
+                .find(|release| release.sequence == *sequence)
+        });
+        let Some(current) = newest.or_else(|| history.current()) else {
             continue;
         };
         packages.insert(name.clone(), current.clone());

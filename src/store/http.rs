@@ -119,6 +119,8 @@ pub(super) fn safe_redirect_target(
 pub(super) struct FetchFailure {
     pub(super) error: PqtyError,
     pub(super) retryable: bool,
+    /// Whether the host was reached at all.
+    pub(super) answered: bool,
 }
 
 impl From<PqtyError> for FetchFailure {
@@ -126,6 +128,7 @@ impl From<PqtyError> for FetchFailure {
         Self {
             error,
             retryable: false,
+            answered: true,
         }
     }
 }
@@ -199,18 +202,6 @@ pub(super) fn get_with_safe_redirects_classified(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<HttpGetOutcome, FetchFailure> {
-    let mut retryable = false;
-    get_with_safe_redirects_inner(url, allow_insecure, etag, last_modified, &mut retryable)
-        .map_err(|error| FetchFailure { error, retryable })
-}
-
-fn get_with_safe_redirects_inner(
-    url: &str,
-    allow_insecure: bool,
-    etag: Option<&str>,
-    last_modified: Option<&str>,
-    retryable: &mut bool,
-) -> Result<HttpGetOutcome, PqtyError> {
     validate_remote_url(url, allow_insecure)?;
     let agent = http_agent();
     let mut current = url::Url::parse(url)
@@ -232,14 +223,18 @@ fn get_with_safe_redirects_inner(
                 return Ok(HttpGetOutcome::NotModified);
             }
             Err(ureq::Error::StatusCode(status)) => {
-                *retryable = matches!(status, 408 | 429 | 500 | 502 | 503 | 504);
-                return Err(PqtyError::Usage(format!(
-                    "fetch {current}: HTTP status {status}"
-                )));
+                return Err(FetchFailure {
+                    error: PqtyError::Usage(format!("fetch {current}: HTTP status {status}")),
+                    retryable: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+                    answered: true,
+                });
             }
             Err(error) => {
-                *retryable = transient_http(&error);
-                return Err(PqtyError::Usage(format!("fetch {current}: {error}")));
+                return Err(FetchFailure {
+                    retryable: transient_http(&error),
+                    error: PqtyError::Usage(format!("fetch {current}: {error}")),
+                    answered: false,
+                });
             }
         };
 
@@ -249,7 +244,8 @@ fn get_with_safe_redirects_inner(
                 if redirect_count == MAX_HTTP_REDIRECTS {
                     return Err(PqtyError::Usage(format!(
                         "fetch {url}: exceeded {MAX_HTTP_REDIRECTS} redirects"
-                    )));
+                    ))
+                    .into());
                 }
                 let location = response_header(&response, &ureq::http::header::LOCATION)
                     .ok_or_else(|| {
@@ -262,7 +258,8 @@ fn get_with_safe_redirects_inner(
             status if (300..400).contains(&status) => {
                 return Err(PqtyError::Usage(format!(
                     "fetch {current}: unsupported redirect status {status}"
-                )));
+                ))
+                .into());
             }
             _ => return Ok(HttpGetOutcome::Response(Box::new(response))),
         }
