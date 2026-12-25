@@ -2,8 +2,8 @@ version = "3.1.3"
 released = "2023-05-11"
 description = "Dagstuhl OASIcs proceedings class"
 homepage = "https://github.com/dagstuhl-publishing/styles"
+# The class is under the LPPL. The logos are not, so the registry hosts no copy.
 license = "LPPL-1.3c"
-redistributable = true
 replaces = ["cc-by.pdf", "orcid.pdf"]
 
 [[artifact]]

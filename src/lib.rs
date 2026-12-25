@@ -140,15 +140,16 @@ pub(crate) use source::{
 
 mod registry;
 pub use registry::{
-    FONT_MAPS_SCHEMA, FontMapDeclaration, FontMapKind, FontMapManifest, HyphenationDeclaration,
-    IndexPackage, LANGUAGES_SCHEMA, LanguageAttribute, LanguageManifest, PackageHistory,
-    PackageRegistry, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA, REGISTRY_SNAPSHOT_SCHEMA,
-    RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin, ResolvedFontMap, ResolvedLanguage,
-    SnapshotReference, TlpdbIndex, require_languages, require_runtime, resolve,
+    DocumentReference, FONT_MAPS_SCHEMA, FontMapDeclaration, FontMapKind, FontMapManifest,
+    HyphenationDeclaration, IndexPackage, LANGUAGES_SCHEMA, LanguageAttribute, LanguageManifest,
+    OlderRelease, PackageHistory, PackageRegistry, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA,
+    REGISTRY_SIGNED_SCHEMA, REGISTRY_SNAPSHOT_SCHEMA, RegistryRoot, RegistrySnapshot, Release,
+    ReleaseOrigin, ResolvedFontMap, ResolvedLanguage, SnapshotReference, TlpdbIndex,
+    require_languages, require_runtime, resolve,
 };
 pub(crate) use registry::{
-    PackageRequest, has_registry_inputs, locate_tlpdb, normalized_consumer_requirements,
-    resolved_from,
+    PackageRequest, font_provider, has_registry_inputs, locate_tlpdb,
+    normalized_consumer_requirements, resolved_from,
 };
 
 mod store;

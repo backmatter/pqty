@@ -61,6 +61,20 @@ pub trait PackageRegistry {
     fn package(&self, provider: &str) -> Option<&IndexPackage>;
     /// Registry record describing this index, for the lock.
     fn registry(&self) -> Registry;
+    /// Every registry this index combines, starting with [`Self::registry`].
+    fn registries(&self) -> Vec<Registry> {
+        vec![self.registry()]
+    }
+    /// Providers of a font family or face, each with a font file that has its
+    /// name. Fonts called by a name that no filename resembles are not found.
+    fn providers_of_font(&self, _name: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// The registry that supplies a provider.
+    fn registry_of(&self, _provider: &str) -> Registry {
+        self.registry()
+    }
     /// Published release behind a provider, when a pqty registry supplies it.
     fn release(&self, _provider: &str) -> Option<&Release> {
         None

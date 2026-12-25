@@ -32,10 +32,15 @@ pub(super) struct Cli {
     /// HTTPS provides transport integrity, not publisher authentication.
     #[arg(long, global = true)]
     pub(super) allow_insecure_registry: bool,
-    /// Resolve against a published pqty registry: an HTTPS URL or a local
-    /// directory. Replaces the TeX Live database options.
+    /// Take packages from this pqty registry instead of the built-in one: an
+    /// HTTPS URL or a local directory. Together with a TeX Live database it
+    /// only supplies the packages selected with `--package`.
     #[arg(long = "registry", global = true, value_name = "URL|DIR")]
     pub(super) registry: Option<String>,
+    /// Public key that signs a registry other than the built-in one. Local
+    /// directories need none.
+    #[arg(long, global = true, value_name = "ed25519:HEX")]
+    pub(super) registry_key: Option<String>,
     /// Registry snapshot to use. Defaults to pqty.toml, then the newest one.
     #[arg(long, global = true, value_name = "latest|YYYY-MM-DD")]
     pub(super) snapshot: Option<RemoteSelector>,
@@ -123,6 +128,12 @@ pub(super) enum Command {
     Update,
     /// Search a registry by package name, filename, or description.
     Search { query: String },
+    /// Name the registry packages that ship the given files, as JSON.
+    Suggest {
+        /// Filenames TeX did not find, such as `neurips_2025.sty`.
+        #[arg(required = true, value_name = "FILE")]
+        files: Vec<String>,
+    },
     /// Show a registry package: license, source, files, versions, build results.
     Info {
         #[arg(value_name = "NAME[@VERSION]")]
@@ -464,4 +475,13 @@ pub(super) enum RegistryAction {
     },
     /// Verify every document of a published registry directory.
     Check { path: PathBuf },
+    /// Sign the index of a published registry directory for the next 60 days.
+    /// The key is read from `PQTY_REGISTRY_SIGNING_KEY`.
+    Sign { path: PathBuf },
+    /// Create a signing key and print its public half.
+    Key {
+        /// New private file for the secret half.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
 }

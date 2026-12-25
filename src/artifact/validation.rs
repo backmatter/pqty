@@ -192,8 +192,12 @@ fn validate_registries(lock: &LockFile) -> Result<BTreeSet<&str>, PqtyError> {
     Ok(registry_ids)
 }
 
+const ONE_REGISTRY: &str =
+    "pqty.lock/v2 must pin exactly one pqty registry snapshot, after at most one TeX Live database";
+
 /// Protocol v1 describes TeX Live containers only. Protocol v2 pins exactly one
-/// pqty registry snapshot, and every provider names its own artifacts.
+/// pqty registry snapshot, whose providers name their own artifacts. A TeX Live
+/// database may come before it and then supplies the other providers.
 fn validate_registry_protocol(lock: &LockFile) -> Result<(), PqtyError> {
     let invalid = |message: String| Err(PqtyError::Usage(message));
     if lock.schema == LOCK_SCHEMA {
@@ -213,12 +217,13 @@ fn validate_registry_protocol(lock: &LockFile) -> Result<(), PqtyError> {
         }
         return Ok(());
     }
-    if !matches!(lock.registries.as_slice(), [registry]
-        if registry.kind == RegistryKind::Pqty && registry.snapshot.is_some())
-    {
-        return invalid(format!(
-            "{LOCK_SCHEMA_V2} must pin exactly one pqty registry snapshot"
-        ));
+    let pinned = match lock.registries.as_slice() {
+        [registry] => registry,
+        [texlive, registry] if texlive.kind == RegistryKind::Tlnet => registry,
+        _ => return invalid(ONE_REGISTRY.into()),
+    };
+    if pinned.kind != RegistryKind::Pqty || pinned.snapshot.is_none() {
+        return invalid(ONE_REGISTRY.into());
     }
     let mut selected = BTreeSet::new();
     for selection in &lock.selections {
@@ -232,6 +237,15 @@ fn validate_registry_protocol(lock: &LockFile) -> Result<(), PqtyError> {
         }
     }
     for entry in &lock.closure {
+        if entry.source.registry.as_ref() != Some(&pinned.id) {
+            if entry.source.artifacts.is_empty() {
+                continue;
+            }
+            return invalid(format!(
+                "TeX Live provider {} cannot record release artifacts",
+                entry.provider
+            ));
+        }
         if entry.source.container_checksum.is_some() || entry.source.artifacts.is_empty() {
             return invalid(format!(
                 "provider {} must record its release artifacts",

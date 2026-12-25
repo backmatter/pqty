@@ -21,6 +21,12 @@ const MAX_WORKERS: usize = 4;
 const FAILED_LOG: &str = ".failed.log";
 /// Packages an engine preloads into its format beyond what a document names.
 const FORMAT_PROVIDERS: [&str; 4] = ["latex", "l3kernel", "l3backend", "latex-firstaid-dev"];
+/// Packages with the fonts and settings an engine uses without being asked.
+const FONT_PROVIDERS: [&str; 3] = ["cm", "amsfonts", "texlive-scripts"];
+/// The map TeX Live puts first: it replaces the base PostScript fonts.
+const BASE_FONT_MAP: &str = "ps2pk35.map";
+/// How often a paper may ask for another file that only TeX itself notices.
+const MAX_ADDITIONS: usize = 40;
 /// Format name, engine binary, and the arguments `fmtutil` builds it with.
 const FORMATS: [(&str, &str, &[&str]); 3] = [
     (
@@ -32,12 +38,110 @@ const FORMATS: [(&str, &str, &[&str]); 3] = [
     ("lualatex", "luahbtex", &["lualatex.ini"]),
 ];
 
+/// The paper that a change of the registry code, but of no entry, builds.
+const SMOKE_PAPER: &str = "neurips-2025";
+
 /// Build the test papers in `registry/papers`, or the selected ones, from
 /// nothing but the registry. A complete run records the results.
-pub(crate) fn verify(selected: &[String]) -> Result<()> {
+///
+/// `--changed-since REF` selects the papers of the entries that differ from a
+/// Git revision. `--published DIR` tests an already built registry and records
+/// the results in it.
+pub(crate) fn verify(arguments: &[String]) -> Result<()> {
     let harness = Harness::new()?;
-    let papers = papers(&harness.repo.join("registry/papers"), selected)?;
-    build_papers(&harness, &papers, selected.is_empty())
+    let root = harness.repo.join("registry");
+    let (mut since, mut published, mut selected) = (None, None, Vec::new());
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
+        let mut value = || {
+            arguments
+                .next()
+                .ok_or_else(|| message(format!("{argument} needs a value")))
+        };
+        match argument.as_str() {
+            "--changed-since" => since = Some(value()?),
+            "--published" => published = Some(PathBuf::from(value()?)),
+            paper => selected.push(paper.to_string()),
+        }
+    }
+    let every = papers(&root.join("papers"), &[])?;
+    require_paper_per_release(&root, &every)?;
+    if let Some(since) = since {
+        selected.extend(changed_papers(&harness.repo, since, &every)?);
+        println!("xtask: selected {}", selected.join(", "));
+    }
+    let papers = papers(&root.join("papers"), &selected)?;
+    build_papers(&harness, &papers, published.as_deref(), selected.is_empty())
+}
+
+/// Every release that projects may still select has to be built by a paper.
+fn require_paper_per_release(root: &Path, papers: &[Paper]) -> Result<()> {
+    let mut untested = Vec::new();
+    for package in fs::read_dir(root.join("packages"))? {
+        let package = package?;
+        let name = package.file_name().to_string_lossy().into_owned();
+        for release in fs::read_dir(package.path())? {
+            let text = fs::read_to_string(release?.path())?;
+            let version = toml_string(&text, "version")
+                .ok_or_else(|| message(format!("a release of {name} has no version")))?;
+            let tested = papers
+                .iter()
+                .any(|paper| paper.packages.get(&name) == Some(&version));
+            if !tested && toml_string(&text, "withdrawn").is_none() {
+                untested.push(format!("{name} {version}"));
+            }
+        }
+    }
+    if untested.is_empty() {
+        Ok(())
+    } else {
+        untested.sort();
+        Err(message(format!(
+            "no paper in registry/papers uses {}",
+            untested.join(", ")
+        )))
+    }
+}
+
+/// Papers that differ from `since`, or that use a package that does.
+fn changed_papers(repo: &Path, since: &str, papers: &[Paper]) -> Result<Vec<String>> {
+    let mut command = Command::new("git");
+    command.current_dir(repo).args([
+        "diff",
+        "--name-only",
+        "--no-renames",
+        since,
+        "--",
+        "registry",
+    ]);
+    let changed = capture(&mut command)?;
+    let mut selected = Vec::new();
+    for path in changed.lines() {
+        let parts = path.split('/').collect::<Vec<_>>();
+        for paper in papers {
+            let affected = match parts.as_slice() {
+                [_, "papers", name, ..] => paper.name == *name,
+                [_, "packages", name, ..] => paper.packages.contains_key(*name),
+                [_, "registry.toml"] => true,
+                _ => false,
+            };
+            if affected && !selected.contains(&paper.name) {
+                selected.push(paper.name.clone());
+            }
+        }
+    }
+    if selected.is_empty() {
+        selected.push(SMOKE_PAPER.to_string());
+    }
+    Ok(selected)
+}
+
+/// The value of a top-level string in one of our own TOML files.
+fn toml_string(text: &str, key: &str) -> Option<String> {
+    text.lines()
+        .take_while(|line| !line.starts_with("[["))
+        .find_map(|line| line.strip_prefix(key)?.trim_start().strip_prefix('='))
+        .map(|value| value.trim().trim_matches('"').to_string())
 }
 
 /// Build published papers from arXiv without the style files their authors
@@ -51,37 +155,21 @@ pub(crate) fn verify_arxiv(selected: &[String]) -> Result<()> {
         .filter(|paper| selected.is_empty() || selected.contains(&paper.id))
         .map(|paper| paper.prepare(&harness.repo.join("target/arxiv")))
         .collect::<Result<Vec<_>>>()?;
-    build_papers(&harness, &papers, false)
+    build_papers(&harness, &papers, None, false)
 }
 
-fn build_papers(harness: &Harness, papers: &[Paper], record: bool) -> Result<()> {
+fn build_papers(
+    harness: &Harness,
+    papers: &[Paper],
+    published: Option<&Path>,
+    record: bool,
+) -> Result<()> {
     require_tools(&["pdflatex", "xelatex", "lualatex", "bibtex", "kpsewhich"])?;
     require_tools(&FORMATS.map(|(_, engine, _)| engine))?;
-    let source = harness.repo.join("registry");
-    let output = harness.repo.join("target/registry");
-    let snapshot = base_snapshot(&source)?;
-
-    // Always publish from scratch: this directory is only a test result, and
-    // an existing snapshot could not be changed.
-    if output.exists() {
-        fs::remove_dir_all(&output)?;
-    }
-    println!("xtask: publishing registry snapshot {snapshot}");
-    crate::command::run(
-        harness
-            .pqty()
-            .args(["--no-config", "--snapshot", &snapshot, "registry", "build"])
-            .arg("--source")
-            .arg(&source)
-            .arg("--output")
-            .arg(&output),
-    )?;
-    crate::command::run(
-        harness
-            .pqty()
-            .args(["--no-config", "registry", "check"])
-            .arg(&output),
-    )?;
+    let (output, snapshot) = match published {
+        Some(path) => (fs::canonicalize(path)?, latest_snapshot(path)?),
+        None => publish(harness)?,
+    };
 
     let texlive = TexLive::discover()?;
     let scratch = ScratchDir::new("registry")?;
@@ -123,12 +211,51 @@ fn build_papers(harness: &Harness, papers: &[Paper], record: bool) -> Result<()>
     }
 }
 
+/// Publish the registry sources into `target/registry`.
+fn publish(harness: &Harness) -> Result<(PathBuf, String)> {
+    let source = harness.repo.join("registry");
+    let output = harness.repo.join("target/registry");
+    let snapshot = base_snapshot(&source)?;
+    // Always publish from scratch: this directory is only a test result, and
+    // an existing snapshot could not be changed.
+    if output.exists() {
+        fs::remove_dir_all(&output)?;
+    }
+    println!("xtask: publishing registry snapshot {snapshot}");
+    crate::command::run(
+        harness
+            .pqty()
+            .args(["--no-config", "--snapshot", &snapshot, "registry", "build"])
+            .arg("--source")
+            .arg(&source)
+            .arg("--output")
+            .arg(&output),
+    )?;
+    crate::command::run(
+        harness
+            .pqty()
+            .args(["--no-config", "registry", "check"])
+            .arg(&output),
+    )?;
+    Ok((output, snapshot))
+}
+
+/// The newest snapshot of a published registry, signed or not.
+fn latest_snapshot(published: &Path) -> Result<String> {
+    let mut root: serde_json::Value = read_json(&published.join("registry.json"))?;
+    if let Some(signed) = root["signed"].as_str() {
+        root = serde_json::from_str(signed)?;
+    }
+    root["latest"]
+        .as_str()
+        .map(ToString::to_string)
+        .ok_or_else(|| message("registry.json names no snapshot"))
+}
+
 /// The TeX Live date the registry sources pin, which names the snapshot.
 fn base_snapshot(source: &Path) -> Result<String> {
     let text = fs::read_to_string(source.join("registry.toml"))?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("snapshot = "))
-        .map(|value| value.trim().trim_matches('"').to_string())
+    toml_string(&text, "snapshot")
         .ok_or_else(|| message("registry.toml names no TeX Live snapshot"))
 }
 
@@ -137,6 +264,8 @@ struct Paper {
     name: String,
     project: PathBuf,
     main: String,
+    /// Selected packages with their versions.
+    packages: BTreeMap<String, String>,
 }
 
 fn papers(root: &Path, selected: &[String]) -> Result<Vec<Paper>> {
@@ -145,6 +274,16 @@ fn papers(root: &Path, selected: &[String]) -> Result<Vec<Paper>> {
         let entry = entry?;
         papers.push(Paper {
             name: entry.file_name().to_string_lossy().into_owned(),
+            packages: fs::read_to_string(entry.path().join("pqty.toml"))?
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, version)| {
+                    (
+                        name.trim().to_string(),
+                        version.trim().trim_matches('"').to_string(),
+                    )
+                })
+                .collect(),
             project: entry.path(),
             main: "main.tex".to_string(),
         });
@@ -214,6 +353,7 @@ impl ArxivPaper {
             name: self.id.clone(),
             project,
             main: self.main.clone(),
+            packages: self.packages.clone(),
         })
     }
 }
@@ -452,6 +592,9 @@ impl Runner<'_> {
             .arg(&run.lock)
             .arg("--store")
             .arg(store);
+        for provider in FONT_PROVIDERS {
+            command.args(["--require-provider", provider]);
+        }
         run.step(&mut command, "lock")?;
         let lock: LockFile = read_json(&run.lock)?;
         result.packages = lock
@@ -472,21 +615,72 @@ impl Runner<'_> {
             }
         }
         run.install()?;
-        if let Err(first) = run.typeset("build") {
-            // Requests hidden behind macros only show up at run time. Find them
-            // with the full distribution, extend the lock, and build frozen.
+        if let Err(first) = run.typeset_with_additions("build") {
+            // Other requests hidden behind macros need a full distribution to
+            // show up. Find them there, extend the lock, and build frozen.
             run.converge().map_err(|error| {
                 message(format!("{first}; the runtime trace did not help: {error}"))
             })?;
-            let extended: LockFile = read_json(&run.lock)?;
-            result.converged = extended.closure.len().saturating_sub(lock.closure.len());
             run.install()?;
-            run.typeset("build-converged")?;
+            run.typeset_with_additions("build-converged")?;
         }
+        let extended: LockFile = read_json(&run.lock)?;
+        result.converged = extended.closure.len().saturating_sub(lock.closure.len());
         // Keep the scratch space small; failed papers stay until the end.
         fs::remove_dir_all(&run.work)?;
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+struct Environment {
+    #[serde(default)]
+    font_maps: Vec<String>,
+}
+
+fn find_file(directory: &Path, name: &str) -> Result<Option<PathBuf>> {
+    if !directory.is_dir() {
+        return Ok(None);
+    }
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            if let Some(found) = find_file(&path, name)? {
+                return Ok(Some(found));
+            }
+        } else if path.file_name().is_some_and(|file| file == name) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// The `pqty require` option and value for the first file TeX did not find.
+fn missing_request(log: &str) -> Option<(&'static str, String)> {
+    log.lines().find_map(|line| {
+        if let Some((_, rest)) = line.split_once("Error: File `") {
+            let (file, _) = rest.split_once("' not found")?;
+            return Some(("--file", file.to_string()));
+        }
+        if let Some((_, rest)) = line.split_once("babel Error: Unknown option '") {
+            let (language, _) = rest.split_once('\'')?;
+            return Some(("--file", format!("{language}.ldf")));
+        }
+        if line.contains(" not loadable: ") {
+            // `! Font T1/cmr/m/n/10=ecrm1000 at 10.0pt not loadable: ...`
+            let (_, font) = line.rsplit_once('=')?;
+            return Some(("--file", format!("{}.tfm", font.split(' ').next()?)));
+        }
+        // `(file utmb8a.pfb): cannot open Type 1 font file for reading`
+        if let Some((start, _)) = line.split_once("): cannot open ") {
+            let (_, file) = start.rsplit_once("(file ")?;
+            return Some(("--file", file.to_string()));
+        }
+        // `(file ecrm1000): Font ecrm1000 at 600 not found`
+        let (_, font) = line.split_once("): Font ")?;
+        (font.starts_with("ec") || font.starts_with("tc"))
+            .then(|| ("--provider", "cm-super".to_string()))
+    })
 }
 
 struct PaperBuild<'a> {
@@ -518,11 +712,77 @@ impl PaperBuild<'_> {
             .arg(self.store)
             .arg("--out")
             .arg(&self.texmf);
-        self.step(&mut command, "install")
+        self.step(&mut command, "install")?;
+
+        // Use the font maps of the installed packages, not those of the host.
+        let environment = self.work.join("environment.json");
+        self.runner.harness.environment(&self.lock, &environment)?;
+        let environment: Environment = read_json(&environment)?;
+        let mut maps = Vec::new();
+        for map in
+            std::iter::once(BASE_FONT_MAP).chain(environment.font_maps.iter().map(String::as_str))
+        {
+            if let Some(path) = find_file(&self.texmf.join("fonts/map"), map)? {
+                maps.extend(fs::read(path)?);
+                maps.push(b'\n');
+            }
+        }
+        fs::create_dir_all(self.work.join("maps"))?;
+        fs::write(self.work.join("maps/pdftex.map"), maps)?;
+        Ok(())
+    }
+
+    /// Typeset, and add what TeX reports as missing to the lock, as texe does.
+    fn typeset_with_additions(&self, label: &str) -> Result<()> {
+        let mut requested = Vec::new();
+        loop {
+            let build = format!("{label}-{}", requested.len());
+            let Err(error) = self.typeset(&build) else {
+                return Ok(());
+            };
+            let logs = self.failed_logs()?;
+            let mut text = String::new();
+            for log in &logs {
+                text.push_str(&String::from_utf8_lossy(&fs::read(log)?));
+            }
+            let Some(request) = missing_request(&text)
+                .filter(|request| !requested.contains(request))
+                .filter(|_| requested.len() < MAX_ADDITIONS)
+            else {
+                return Err(error);
+            };
+            for log in logs {
+                fs::remove_file(log)?;
+            }
+            let mut command = self.pqty();
+            command
+                .arg("require")
+                .args([request.0, &request.1])
+                .arg("--lock")
+                .arg(&self.lock)
+                .arg("--store")
+                .arg(self.store);
+            self.step(&mut command, "require")
+                .map_err(|reason| message(format!("{error}; {reason}")))?;
+            self.install()?;
+            requested.push(request);
+        }
+    }
+
+    /// The kept output of failed steps.
+    fn failed_logs(&self) -> Result<Vec<PathBuf>> {
+        let mut logs = Vec::new();
+        for entry in fs::read_dir(&self.work)? {
+            let path = entry?.path();
+            if path.to_string_lossy().ends_with(FAILED_LOG) {
+                logs.push(path);
+            }
+        }
+        Ok(logs)
     }
 
     /// Only the project, the installed tree, and files that belong to the
-    /// engines are on the TeX and BibTeX search paths.
+    /// engines are on the search paths of TeX, `BibTeX`, and TeX fonts.
     fn typeset(&self, label: &str) -> Result<()> {
         let build = self.work.join(label);
         // `\include` writes next to its source, relative to the build directory.
@@ -536,9 +796,20 @@ impl PaperBuild<'_> {
                 .map(|path| recursive_path(path)),
         );
         let inputs = search_path(inputs)?;
+        let maps = search_path([
+            self.work.join("maps").into(),
+            recursive_path(&self.texmf),
+            OsString::new(),
+        ])?;
         let engine = |pass: &str| {
             let mut command = self.engine(&build);
             command.env("TEXINPUTS", &inputs);
+            for variable in ["TFMFONTS", "VFFONTS", "T1FONTS", "ENCFONTS"] {
+                command.env(variable, recursive_path(&self.texmf));
+            }
+            command
+                .env("TEXFONTMAPS", &maps)
+                .envs([("MKTEXTFM", "0"), ("MKTEXPK", "0")]);
             self.step(&mut command, &format!("{} {pass}", self.engine))
         };
         engine("pass 1")?;

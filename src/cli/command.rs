@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::args::{Cli, Command, RegistryAction, RemoteSelector};
 use crate::cli::config::Config;
-use crate::cli::index::{IndexSource, RegistrySelection, merge_requests};
+use crate::cli::index::{IndexSource, RegistrySelection, TexliveSource, merge_requests};
 use crate::cli::protocol::Capabilities;
+use crate::registry::{PublicKey, SigningKey};
 use crate::{
     BibliographyKind, ConsumerRequirements, ConvergenceStatus, LockFile, PackageRequest, PqtyError,
     RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex, byte_source,
@@ -28,6 +29,7 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         offline: cli.offline,
         allow_insecure: cli.allow_insecure_registry,
         registry: cli.registry,
+        registry_key: cli.registry_key,
         snapshot: cli.snapshot,
         packages: cli.packages,
         no_config: cli.no_config,
@@ -37,6 +39,7 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         | Command::Remove { .. }
         | Command::Update
         | Command::Search { .. }
+        | Command::Suggest { .. }
         | Command::Info { .. }) => run_project(&context, &command),
         command @ Command::Registry { .. } => run_registry(&context, command),
         Command::Bundle {
@@ -120,59 +123,64 @@ struct ExecutionContext {
     offline: bool,
     allow_insecure: bool,
     registry: Option<String>,
+    registry_key: Option<String>,
     snapshot: Option<RemoteSelector>,
     packages: Vec<String>,
     no_config: bool,
 }
 
 impl ExecutionContext {
-    /// The package index for a resolving command. Explicit options win over
-    /// pqty.toml, and a pqty registry never mixes with a TeX Live database.
+    /// The package index for a resolving command.
+    ///
+    /// A TeX Live database that the caller or pqty.toml names supplies the
+    /// distribution, and selected registry packages come on top. Without one,
+    /// a registry supplies everything as soon as something asks for it.
     fn index_source(
         &self,
         tlpdb: Option<PathBuf>,
         tlpdb_url: Option<String>,
         remote: Option<RemoteSelector>,
     ) -> Result<IndexSource, PqtyError> {
-        let texlive = tlpdb.is_some() || tlpdb_url.is_some() || remote.is_some();
-        if texlive && (self.registry.is_some() || self.snapshot.is_some()) {
-            return Err(PqtyError::Usage(
-                "--registry and --snapshot replace --tlpdb, --tlpdb-url, and --remote".into(),
-            ));
+        let explicit = tlpdb.is_some() || tlpdb_url.is_some() || remote.is_some();
+        if explicit || self.config.names_texlive() {
+            let texlive = TexliveSource {
+                request: self.config.registry_request(
+                    tlpdb_url,
+                    remote,
+                    self.offline,
+                    self.allow_insecure,
+                )?,
+                tlpdb,
+            };
+            if self.packages.is_empty() && self.config.packages()?.is_empty() {
+                return Ok(IndexSource::Texlive(texlive));
+            }
+            return Ok(IndexSource::Layered(texlive, self.registry_selection()?));
         }
-        if !texlive && let Some(selection) = self.registry_selection()? {
-            return Ok(IndexSource::Registry(selection));
+        let selection = self.registry_selection()?;
+        let registry_named = self.registry.is_some()
+            || self.config.index().is_some()
+            || selection.snapshot.is_some()
+            || !selection.packages.is_empty();
+        if !registry_named && crate::locate_tlpdb().is_some() {
+            return Ok(IndexSource::Texlive(TexliveSource {
+                tlpdb: None,
+                request: None,
+            }));
         }
-        if self.snapshot.is_some() {
-            return Err(no_registry("--snapshot"));
-        }
-        if !self.packages.is_empty() {
-            return Err(no_registry("--package"));
-        }
-        if !self.config.packages()?.is_empty() {
-            return Err(no_registry("[packages] in pqty.toml"));
-        }
-        Ok(IndexSource::Texlive {
-            request: self.config.registry_request(
-                tlpdb_url,
-                remote,
-                self.offline,
-                self.allow_insecure,
-            )?,
-            tlpdb,
-        })
+        Ok(IndexSource::Registry(selection))
     }
 
-    /// The pqty registry chosen by `--registry` or pqty.toml, if any.
-    fn registry_selection(&self) -> Result<Option<RegistrySelection>, PqtyError> {
-        let Some(index) = self.registry.as_deref().or(self.config.index()) else {
-            return Ok(None);
-        };
-        // The configured snapshot belongs to the configured registry.
-        let configured = self
-            .config
-            .snapshot()
-            .filter(|_| self.registry.is_none() || self.registry.as_deref() == self.config.index());
+    /// The pqty registry in use: `--registry`, pqty.toml, or the built-in one.
+    fn registry_selection(&self) -> Result<RegistrySelection, PqtyError> {
+        let index = self.registry.as_deref().or(self.config.index());
+        // The configured snapshot and key belong to the configured registry.
+        let same = self.registry.is_none() || self.registry.as_deref() == self.config.index();
+        let configured = self.config.snapshot().filter(|_| same);
+        let key = self
+            .registry_key
+            .as_deref()
+            .or(self.config.key().filter(|_| same));
         let packages = self
             .config
             .packages()?
@@ -184,8 +192,12 @@ impl ExecutionContext {
                     .map(|package| PackageRequest::parse(package)),
             )
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(RegistrySelection {
-            location: RegistryLocation::parse(index, self.allow_insecure)?,
+        Ok(RegistrySelection {
+            location: match index {
+                Some(index) => RegistryLocation::parse(index, self.allow_insecure)?,
+                None => RegistryLocation::default_registry(self.allow_insecure)?,
+            },
+            keys: key.map(PublicKey::parse).transpose()?.into_iter().collect(),
             snapshot: self
                 .snapshot
                 .as_ref()
@@ -194,34 +206,12 @@ impl ExecutionContext {
             packages: merge_requests(packages),
             offline: self.offline,
             allow_insecure: self.allow_insecure,
-        }))
-    }
-
-    fn required_registry(&self, command: &str) -> Result<RegistrySelection, PqtyError> {
-        self.registry_selection()?
-            .ok_or_else(|| no_registry(&format!("`pqty {command}`")))
-    }
-
-    /// Commands that serve TeX Live providers to browsers do not read pqty
-    /// registries yet.
-    fn reject_registry(&self, command: &str) -> Result<(), PqtyError> {
-        if self.registry.is_some() || self.config.index().is_some() {
-            return Err(PqtyError::Usage(format!(
-                "`pqty {command}` serves TeX Live providers and does not support a pqty registry yet; use --no-config with --remote"
-            )));
-        }
-        Ok(())
+        })
     }
 
     fn scan(&self, root: PathBuf) -> Result<LockFile, PqtyError> {
         scan_cli_project(root, self.project_root.as_deref(), &self.input_roots)
     }
-}
-
-fn no_registry(needed_by: &str) -> PqtyError {
-    PqtyError::Usage(format!(
-        "{needed_by} needs a pqty registry; pass --registry <URL|DIR> or set `index` under [registry] in pqty.toml"
-    ))
 }
 
 fn run_project(context: &ExecutionContext, command: &Command) -> Result<(), PqtyError> {
@@ -238,14 +228,15 @@ fn run_project(context: &ExecutionContext, command: &Command) -> Result<(), Pqty
     }
     match command {
         Command::Add { names } => project::add(
-            &context.required_registry("add")?,
+            &context.registry_selection()?,
             context.registry.as_deref(),
+            context.registry_key.as_deref(),
             context.snapshot.is_some() || context.registry.is_some(),
             names,
         ),
         Command::Remove { names } => project::remove(names),
         Command::Update => {
-            let mut selection = context.required_registry("update")?;
+            let mut selection = context.registry_selection()?;
             // Without an explicit date this moves to the newest snapshot, not
             // to the one pqty.toml already names.
             selection.snapshot = context.snapshot.as_ref().and_then(RemoteSelector::snapshot);
@@ -258,10 +249,43 @@ fn run_project(context: &ExecutionContext, command: &Command) -> Result<(), Pqty
                     .as_deref(),
             )
         }
-        Command::Search { query } => project::search(&context.required_registry("search")?, query),
-        Command::Info { name } => project::info(&context.required_registry("info")?, name),
+        Command::Search { query } => project::search(&context.registry_selection()?, query),
+        Command::Suggest { files } => {
+            let snapshot = context.registry_selection()?.client()?.open_community()?;
+            let files = files
+                .iter()
+                .map(|file| (file.as_str(), snapshot.suppliers(file)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            publish_json(
+                &serde_json::json!({"schema": "pqty.suggestions/v1", "files": files}),
+                None,
+            )
+        }
+        Command::Info { name } => project::info(&context.registry_selection()?, name),
         _ => unreachable!("project handler received another command"),
     }
+}
+
+/// Environment variable with the secret half of a registry key.
+const SIGNING_KEY: &str = "PQTY_REGISTRY_SIGNING_KEY";
+
+/// Create a file that only its owner can read. Never replaces one.
+fn write_private(path: &Path, text: &str) -> Result<(), PqtyError> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .open(path)
+        .and_then(|mut file| writeln!(file, "{text}"))
+        .map_err(|source| PqtyError::Io {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 fn run_registry_action(
@@ -282,6 +306,10 @@ fn run_registry_action(
             for warning in &report.warnings {
                 eprintln!("pqty: {warning}");
             }
+            if report.unchanged {
+                println!("nothing changed since snapshot {}", report.snapshot);
+                return Ok(());
+            }
             println!(
                 "published {snapshot} with {} packages ({} community), {} new releases, {} new mirrored files",
                 report.packages, report.community, report.new_releases, report.mirrored
@@ -294,6 +322,18 @@ fn run_registry_action(
                 "registry is consistent: {} packages ({} community), {}",
                 report.packages, report.community, report.digest
             );
+        }
+        RegistryAction::Sign { path } => {
+            let stored = std::env::var(SIGNING_KEY)
+                .map_err(|_| PqtyError::Usage(format!("{SIGNING_KEY} holds no signing key")))?;
+            let key = SigningKey::parse(&stored)?;
+            crate::publish::sign(&path, &key, crate::registry::unix_time())?;
+            println!("signed with {}", key.public());
+        }
+        RegistryAction::Key { output } => {
+            let (key, stored) = SigningKey::generate()?;
+            write_private(&output, &stored)?;
+            println!("{}", key.public());
         }
     }
     Ok(())
@@ -313,7 +353,6 @@ fn run_registry(context: &ExecutionContext, command: Command) -> Result<(), Pqty
     if let Some(action) = action {
         return run_registry_action(context, action);
     }
-    context.reject_registry("registry")?;
     let registry =
         context
             .config
@@ -352,15 +391,8 @@ fn run_package(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
     else {
         unreachable!("package handler received another command")
     };
-    context.reject_registry("package")?;
-
-    let registry = context.config.registry_request(
-        tlpdb_url,
-        remote,
-        context.offline,
-        context.allow_insecure,
-    )?;
-    let index = load_tlpdb_index(tlpdb, registry.as_ref())?;
+    let index_source = context.index_source(tlpdb, tlpdb_url, remote)?;
+    let index = index_source.load()?;
     if let Some(expected) = tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
@@ -373,7 +405,7 @@ fn run_package(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
             ));
         }
     };
-    let source = byte_source(registry.as_ref(), &index)?;
+    let source = byte_source(index_source.request(), &index)?;
     let package =
         crate::prepare_package(&index, &provider, &source, &context.config.store_dir(store))?;
     publish_json(&package, output.as_deref())
@@ -391,7 +423,6 @@ fn run_mirror(context: &ExecutionContext, command: Command) -> Result<(), PqtyEr
     else {
         unreachable!("mirror handler received another command")
     };
-    context.reject_registry("mirror")?;
     let registry = context.config.registry_request(
         tlpdb_url,
         remote,
@@ -550,9 +581,10 @@ fn run_resolve(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
         unreachable!("resolve handler received another command");
     };
     let mut lock = context.scan(root)?;
-    let index = context.index_source(tlpdb, tlpdb_url, remote)?.load()?;
+    let index_source = context.index_source(tlpdb, tlpdb_url, remote)?;
+    let index = index_source.load()?;
     resolve(&mut lock, &index);
-    suggest_packages(&lock, &index);
+    suggest_packages(&lock, &context.suggestions(&lock, &index_source, &index));
     validate_lock(&lock)?;
     match output {
         Some(path) => {
@@ -614,17 +646,30 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
         normalized_consumer_requirements(&required_files, &required_providers)?;
     if required_languages.is_empty() {
         let refreshed = match &index_source {
-            IndexSource::Texlive { tlpdb, request } => refresh_existing_lock(
+            IndexSource::Texlive(texlive) => refresh_existing_lock(
                 &scanned,
                 &output,
-                tlpdb.as_deref(),
-                request.as_ref(),
+                texlive.tlpdb.as_deref(),
+                texlive.request.as_ref(),
                 tlpdb_sha256.as_deref(),
                 &consumer_requirements,
             ),
             IndexSource::Registry(selection) => {
                 reuse_lock(&scanned, &output, &consumer_requirements, |lock| {
-                    selection.matches(lock, tlpdb_sha256.as_deref())
+                    lock.registries.len() == 1
+                        && selection.matches(lock)
+                        && has_metadata_digest(&lock.registries[0], tlpdb_sha256.as_deref())
+                })
+            }
+            IndexSource::Layered(TexliveSource { tlpdb: Some(_), .. }, _) => None,
+            IndexSource::Layered(texlive, selection) => {
+                reuse_lock(&scanned, &output, &consumer_requirements, |lock| {
+                    selection.matches(lock)
+                        && registry_selection_matches(
+                            lock,
+                            texlive.request.as_ref(),
+                            tlpdb_sha256.as_deref(),
+                        )
                 })
             }
         };
@@ -662,7 +707,7 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
     resolve(&mut lock, &index);
     require_runtime(&mut lock, &index, &required_files, &required_providers)?;
     fail_on_unresolved_packages(&lock)?;
-    warn_on_unprovided_packages(&lock, &index);
+    warn_on_unprovided_packages(&lock, &context.suggestions(&lock, &index_source, &index));
     hydrate_lock(&mut lock, &index, &source, &store)?;
     ResolvedEnvironment::from_lock(&lock)?;
     write_lock(&output, &lock)?;
@@ -880,12 +925,12 @@ fn refresh_local_lock(
     }
     let existing = read_lock(output).ok()?;
     if validate_materialized_lock(&existing).is_err()
-        || existing.registries != vec![index.registry()]
+        || existing.selections != index.selections()
+        || existing.registries != index.registries()
         || resolution_requirements(scanned) != resolution_requirements(&existing)
         || existing.consumer_requirements != *requirements
         || existing.closure.iter().any(|entry| {
-            crate::resolved_from(index, &entry.provider, &index.registry().id).dependencies
-                != entry.dependencies
+            crate::resolved_from(index, &entry.provider).dependencies != entry.dependencies
         })
         || !crate::store::local_source_matches_lock(&existing, source, store)
     {
@@ -911,10 +956,10 @@ fn refresh_project_records(existing: LockFile, scanned: &LockFile) -> LockFile {
     let unprovided = refreshed
         .unresolved
         .iter()
-        .filter(|record| record.kind == "package")
+        .filter(|record| record.kind == "package" || record.kind == "font")
         .filter_map(|record| {
             Some(crate::UnresolvedRecord {
-                source: request_location(scanned, &record.name)?.clone(),
+                source: request_location(scanned, record)?.clone(),
                 ..record.clone()
             })
         })
@@ -924,9 +969,20 @@ fn refresh_project_records(existing: LockFile, scanned: &LockFile) -> LockFile {
     refreshed
 }
 
-/// Where the scanned sources request a non-local class, package or
+/// Where the scanned sources request a font, or a non-local class, package or
 /// bibliography style.
-fn request_location<'a>(scanned: &'a LockFile, name: &str) -> Option<&'a crate::Location> {
+fn request_location<'a>(
+    scanned: &'a LockFile,
+    record: &crate::UnresolvedRecord,
+) -> Option<&'a crate::Location> {
+    let name = record.name.as_str();
+    if record.kind == "font" {
+        return scanned
+            .inputs
+            .iter()
+            .find(|input| input.kind == crate::InputKind::Font && input.name == name)
+            .map(|input| &input.source);
+    }
     scanned
         .document_class
         .iter()
@@ -981,7 +1037,11 @@ pub(super) fn registry_selection_matches(
     {
         return false;
     }
-    expected_tlpdb_digest.is_none_or(|expected| {
+    has_metadata_digest(registry, expected_tlpdb_digest)
+}
+
+fn has_metadata_digest(registry: &crate::Registry, expected: Option<&str>) -> bool {
+    expected.is_none_or(|expected| {
         let expected = expected.strip_prefix("sha256:").unwrap_or(expected);
         registry
             .metadata_digest
@@ -1020,10 +1080,18 @@ fn resolution_requirements(lock: &LockFile) -> BTreeSet<(String, String, bool)> 
     requirements.extend(
         lock.inputs
             .iter()
-            .filter(|input| matches!(input.kind, crate::InputKind::Input))
-            .map(|input| {
+            .filter_map(|input| {
+                let kind = match input.kind {
+                    crate::InputKind::Input => "input",
+                    crate::InputKind::Library => "library",
+                    crate::InputKind::Font => "font",
+                    crate::InputKind::Include | crate::InputKind::IncludeOnly => return None,
+                };
+                Some((kind, input))
+            })
+            .map(|(kind, input)| {
                 (
-                    "input".to_string(),
+                    kind.to_string(),
                     input.name.clone(),
                     input.resolved_path.is_some(),
                 )
@@ -1046,12 +1114,9 @@ fn resolution_requirements(lock: &LockFile) -> BTreeSet<(String, String, bool)> 
 
 /// Name the scanned packages no provider ships: the lock leaves them out, and
 /// TeX reports any of them the document really loads.
-fn warn_on_unprovided_packages(lock: &LockFile, index: &TlpdbIndex) {
-    let suggested = suggest_packages(lock, index);
-    let names = lock
-        .unresolved
-        .iter()
-        .filter(|item| item.kind == "package" && item.candidates.is_empty())
+fn warn_on_unprovided_packages(lock: &LockFile, suggestions: &Suggestions) {
+    let suggested = suggest_packages(lock, suggestions);
+    let names = unprovided(lock)
         .map(|item| item.name.as_str())
         .filter(|name| !suggested.contains(*name))
         .collect::<BTreeSet<_>>();
@@ -1061,21 +1126,77 @@ fn warn_on_unprovided_packages(lock: &LockFile, index: &TlpdbIndex) {
             names.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
+    for font in lock.unresolved.iter().filter(|item| item.kind == "font") {
+        eprintln!(
+            "pqty: {}:{} uses {}",
+            font.source.path,
+            font.source.line,
+            crate::store::missing_font(&font.name)
+        );
+    }
+}
+
+/// Scanned packages, classes, and styles that no provider ships.
+fn unprovided(lock: &LockFile) -> impl Iterator<Item = &crate::UnresolvedRecord> {
+    lock.unresolved
+        .iter()
+        .filter(|item| item.kind == "package" && item.candidates.is_empty())
+}
+
+/// Files that a package, class, or bibliography style request can mean.
+fn request_files(name: &str) -> [String; 3] {
+    ["sty", "cls", "bst"].map(|extension| format!("{name}.{extension}"))
+}
+
+/// Unselected registry packages by the missing file they ship.
+type Suggestions = std::collections::BTreeMap<String, Vec<String>>;
+
+impl ExecutionContext {
+    /// Which registry packages ship what `lock` is missing. A TeX Live database
+    /// knows none, so the registry is asked. That is a courtesy: when it cannot
+    /// be reached, the missing packages are reported without it.
+    fn suggestions(
+        &self,
+        lock: &LockFile,
+        index_source: &IndexSource,
+        index: &TlpdbIndex,
+    ) -> Suggestions {
+        let files = unprovided(lock)
+            .flat_map(|item| request_files(&item.name))
+            .collect::<BTreeSet<_>>();
+        if files.is_empty() {
+            return Suggestions::new();
+        }
+        let snapshot = matches!(index_source, IndexSource::Texlive(_))
+            .then(|| {
+                self.registry_selection()?
+                    .client()?
+                    .without_retries()
+                    .open_community()
+            })
+            .and_then(Result::ok);
+        files
+            .into_iter()
+            .filter_map(|file| {
+                let requests = snapshot.as_ref().map_or_else(
+                    || index.suggestions(&file).to_vec(),
+                    |snapshot| snapshot.suppliers(&file),
+                );
+                (!requests.is_empty()).then_some((file, requests))
+            })
+            .collect()
+    }
 }
 
 /// Say which registry packages would supply unresolved requests. Packages from
 /// outside the TeX distribution are never added without being selected.
-fn suggest_packages(lock: &LockFile, index: &TlpdbIndex) -> BTreeSet<String> {
+fn suggest_packages(lock: &LockFile, suggestions: &Suggestions) -> BTreeSet<String> {
     let mut suggested = BTreeSet::new();
-    for item in &lock.unresolved {
-        if item.kind != "package" || !item.candidates.is_empty() {
-            continue;
-        }
-        let Some((file, requests)) = ["sty", "cls", "bst"].iter().find_map(|extension| {
-            let file = format!("{}.{extension}", item.name);
-            let requests = index.suggestions(&file);
-            (!requests.is_empty()).then_some((file, requests))
-        }) else {
+    for item in unprovided(lock) {
+        let Some((file, requests)) = request_files(&item.name)
+            .iter()
+            .find_map(|file| suggestions.get_key_value(file))
+        else {
             continue;
         };
         if suggested.insert(item.name.clone()) {

@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::registry::{SigningKey, sign_root};
 use crate::store::{ArtifactCache, InspectedFile};
 use crate::{
-    Artifact, ArtifactFormat, IndexPackage, PackageHistory, PackageRegistry as _, PqtyError,
-    REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA, REGISTRY_SNAPSHOT_SCHEMA, RegistryRoot,
-    RegistrySnapshot, Release, ReleaseOrigin, SnapshotReference, TlpdbIndex, atomic_write,
-    normalize_runfile, temporary_file,
+    Artifact, ArtifactFormat, DocumentReference, IndexPackage, OlderRelease, PackageHistory,
+    PackageRegistry as _, PqtyError, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA,
+    REGISTRY_SNAPSHOT_SCHEMA, RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin,
+    SnapshotReference, TlpdbIndex, atomic_write, normalize_runfile, temporary_file,
 };
 
 const MAX_DOCUMENT_BYTES: u64 = 256 * 1024 * 1024;
@@ -145,6 +146,11 @@ pub(crate) struct BuildReport {
     pub(crate) mirrored: usize,
     pub(crate) digest: String,
     pub(crate) warnings: Vec<String>,
+    /// The snapshot that describes this content.
+    pub(crate) snapshot: String,
+    /// Whether an earlier snapshot already had this content, so that nothing
+    /// was published.
+    pub(crate) unchanged: bool,
 }
 
 pub(crate) fn read_source(source: &Path) -> Result<RegistrySource, PqtyError> {
@@ -187,10 +193,6 @@ pub(crate) fn build(
     if let Some(root) = &previous {
         check_continuation(root, output, &config.id, snapshot)?;
     }
-    let republished = previous
-        .as_ref()
-        .is_some_and(|root| root.snapshots.contains_key(snapshot));
-
     let mut histories = read_histories(output)?;
     let before = histories.clone();
     let mut report = BuildReport::default();
@@ -199,40 +201,50 @@ pub(crate) fn build(
     for (name, release) in imported {
         append_texlive(&mut histories, &name, release)?;
     }
-    let community = read_community(source, &histories)?;
-    report.community = community.len();
-    let mut objects = Vec::new();
-    let mut claimed = BTreeMap::new();
-    for (name, versions) in community {
-        for version in versions {
-            let (release, inspected) = community_release(&name, &version, snapshot, cache)?;
-            check_filenames(&name, &version, &release, &owners, &mut claimed)?;
-            report
-                .warnings
-                .extend(missing_requests(&name, &release, &inspected, &owners));
-            if version.redistributable {
-                objects.extend(release.artifacts.iter().cloned());
-            }
-            append_community(&mut histories, &name, &version, release)?;
+    let objects = add_community(
+        source,
+        &mut histories,
+        &owners,
+        snapshot,
+        cache,
+        &mut report,
+    )?;
+
+    let document = snapshot_document(&config.id, snapshot, &histories)?;
+    document.validate()?;
+    report.packages = document.packages.len();
+    if let Some((latest, reference)) = previous
+        .as_ref()
+        .and_then(|root| root.snapshots.get_key_value(&root.latest))
+        && latest.as_str() <= snapshot
+        && same_snapshot(&document, latest, reference)?
+    {
+        report.snapshot.clone_from(latest);
+        report.digest.clone_from(&reference.digest);
+        report.unchanged = latest != snapshot;
+        if report.unchanged {
+            return Ok(report);
         }
     }
-
-    let document = snapshot_document(&config.id, snapshot, &histories);
-    document.validate()?;
     let bytes = serde_json::to_vec(&document)?;
+    let community_bytes = serde_json::to_vec(&document.community())?;
     let reference = SnapshotReference {
-        digest: format!("sha256:{}", hex::encode(Sha256::digest(&bytes))),
+        digest: sha256(&bytes),
         size: bytes.len() as u64,
+        community: DocumentReference {
+            digest: sha256(&community_bytes),
+            size: community_bytes.len() as u64,
+        },
     };
-    if let Some(published) = previous
+    let published = previous
         .as_ref()
-        .and_then(|root| root.snapshots.get(snapshot))
-        && *published != reference
-    {
+        .and_then(|root| root.snapshots.get(snapshot));
+    if published.is_some_and(|published| *published != reference) {
         return Err(usage(format!(
             "snapshot {snapshot} is already published with different content; publish a new date"
         )));
     }
+    let republished = published.is_some();
 
     // The entry point is written last, so readers never see a partial snapshot.
     for artifact in &objects {
@@ -253,27 +265,106 @@ pub(crate) fn build(
     }
     write_histories(output, &changed)?;
     if !republished {
+        let snapshots = output.join("snapshots");
         write(
-            &output.join("snapshots").join(format!("{snapshot}.json.gz")),
+            &snapshots.join(format!("{snapshot}.json.gz")),
             &gzip(&bytes)?,
         )?;
+        write(
+            &snapshots.join(format!("{snapshot}.community.json.gz")),
+            &gzip(&community_bytes)?,
+        )?;
     }
+    report.digest.clone_from(&reference.digest);
+    report.snapshot = snapshot.to_string();
+    write_root(output, previous, config.id, snapshot, reference)?;
+    Ok(report)
+}
+
+/// Add the releases described in `source` to the histories, and return the
+/// files the registry has to mirror.
+fn add_community(
+    source: &Path,
+    histories: &mut BTreeMap<String, PackageHistory>,
+    owners: &BTreeMap<String, String>,
+    snapshot: &str,
+    cache: &ArtifactCache,
+    report: &mut BuildReport,
+) -> Result<Vec<Artifact>, PqtyError> {
+    let community = read_community(source, histories)?;
+    report.community = community.len();
+    let mut objects = Vec::new();
+    let mut claimed = BTreeMap::new();
+    for (name, versions) in community {
+        for version in versions {
+            let published = histories
+                .get(&name)
+                .and_then(|history| published_revision(history, &version));
+            let (release, inspected) =
+                community_release(&name, &version, snapshot, published, cache)?;
+            check_filenames(&name, &version, &release, owners, &mut claimed)?;
+            report
+                .warnings
+                .extend(missing_requests(&name, &release, &inspected, owners));
+            if version.redistributable {
+                objects.extend(release.artifacts.iter().cloned());
+            }
+            append_community(histories, &name, &version, release)?;
+        }
+    }
+    Ok(objects)
+}
+
+/// Add a snapshot to the entry point.
+fn write_root(
+    output: &Path,
+    previous: Option<RegistryRoot>,
+    id: String,
+    snapshot: &str,
+    reference: SnapshotReference,
+) -> Result<(), PqtyError> {
     let mut root = previous.unwrap_or(RegistryRoot {
         schema: REGISTRY_ROOT_SCHEMA.to_string(),
-        id: config.id,
+        id,
         requires: Vec::new(),
+        signed_at: None,
+        expires_at: None,
         latest: snapshot.to_string(),
         snapshots: BTreeMap::new(),
     });
-    report.digest.clone_from(&reference.digest);
-    report.packages = document.packages.len();
+    // A signature covers the exact text, so the result has to be signed again.
+    root.signed_at = None;
+    root.expires_at = None;
     root.snapshots.insert(snapshot.to_string(), reference);
     root.latest = root.latest.max(snapshot.to_string());
     root.validate()?;
     let mut bytes = serde_json::to_vec_pretty(&root)?;
     bytes.push(b'\n');
-    write(&output.join("registry.json"), &bytes)?;
-    Ok(report)
+    write(&output.join("registry.json"), &bytes)
+}
+
+/// Whether `document` says the same as an already published snapshot, whatever
+/// their dates are.
+fn same_snapshot(
+    document: &RegistrySnapshot,
+    published: &str,
+    reference: &SnapshotReference,
+) -> Result<bool, PqtyError> {
+    let mut document = document.clone();
+    document.snapshot = published.to_string();
+    Ok(sha256(&serde_json::to_vec(&document)?) == reference.digest)
+}
+
+/// Sign the entry point of a published registry directory.
+pub(crate) fn sign(output: &Path, key: &SigningKey, now: u64) -> Result<(), PqtyError> {
+    let root = read_root(output)?
+        .ok_or_else(|| usage(format!("no registry is published in {}", output.display())))?;
+    let bytes = sign_root(root, std::slice::from_ref(key), now)?;
+    write(&output.join("registry.json"), &bytes)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
 
 /// Build with the dated TeX Live database that `registry.toml` pins.
@@ -316,19 +407,41 @@ pub(crate) fn check(output: &Path) -> Result<BuildReport, PqtyError> {
     }
     let mut report = BuildReport::default();
     for (id, reference) in &root.snapshots {
-        let path = output.join("snapshots").join(format!("{id}.json.gz"));
-        let file = fs::File::open(&path).map_err(|source| io_error(&path, source))?;
-        let bytes = crate::read_bounded(
-            flate2::read::GzDecoder::new(file),
-            MAX_DOCUMENT_BYTES,
-            &path.display().to_string(),
+        let read = |name: String, digest: &str, size: u64| {
+            let path = output.join("snapshots").join(name);
+            let file = fs::File::open(&path).map_err(|source| io_error(&path, source))?;
+            let bytes = crate::read_bounded(
+                flate2::read::GzDecoder::new(file),
+                MAX_DOCUMENT_BYTES,
+                &path.display().to_string(),
+            )?;
+            if sha256(&bytes) == digest && bytes.len() as u64 == size {
+                Ok(bytes)
+            } else {
+                Err(usage(format!("snapshot {id} does not match registry.json")))
+            }
+        };
+        let bytes = read(format!("{id}.json.gz"), &reference.digest, reference.size)?;
+        let community = read(
+            format!("{id}.community.json.gz"),
+            &reference.community.digest,
+            reference.community.size,
         )?;
-        if format!("sha256:{}", hex::encode(Sha256::digest(&bytes))) != reference.digest
-            || bytes.len() as u64 != reference.size
-        {
-            return Err(usage(format!("snapshot {id} does not match registry.json")));
-        }
         let document: RegistrySnapshot = serde_json::from_slice(&bytes)?;
+        if community != serde_json::to_vec(&document.community())? {
+            return Err(usage(format!(
+                "the two documents of snapshot {id} disagree"
+            )));
+        }
+        for (name, releases) in &document.older {
+            for (sequence, release) in releases {
+                if known.get(&(name.as_str(), *sequence)) != Some(&release.digest) {
+                    return Err(usage(format!(
+                        "snapshot {id} and the release history of {name} disagree"
+                    )));
+                }
+            }
+        }
         document.validate()?;
         for (name, release) in &document.packages {
             if known.get(&(name.as_str(), release.sequence)) != Some(&release.digest()?) {
@@ -573,9 +686,16 @@ fn valid_new_name(name: &str) -> bool {
 fn community_release(
     name: &str,
     source: &PackageSource,
-    published: &str,
+    date: &str,
+    published: Option<&Release>,
     cache: &ArtifactCache,
 ) -> Result<(Release, Vec<InspectedFile>), PqtyError> {
+    if source.redistributable && source.license == "unknown" {
+        return Err(usage(format!(
+            "{name} {} cannot be `redistributable` while its license is unknown",
+            source.version
+        )));
+    }
     let mut artifacts = Vec::with_capacity(source.artifacts.len());
     let mut files = BTreeSet::new();
     for artifact in &source.artifacts {
@@ -608,7 +728,7 @@ fn community_release(
     let mut release = Release {
         version: source.version.clone(),
         sequence: 1,
-        published: published.to_string(),
+        published: date.to_string(),
         origin: ReleaseOrigin::Community,
         category: "Package".to_string(),
         description: source.description.clone(),
@@ -622,8 +742,16 @@ fn community_release(
         extensions: BTreeMap::new(),
     };
     release.validate(name)?;
-    let (integrity, inspected) = cache.inspect(name, &release.artifacts, &release.files)?;
-    release.integrity = Some(integrity);
+    // Checksums fix the content, so a release needs its download only once. The
+    // registry thus stays publishable when an author removes an old file.
+    release.integrity = published.and_then(|published| published.integrity.clone());
+    let inspected = if published.is_some_and(|published| same_content(published, &release)) {
+        Vec::new()
+    } else {
+        let (integrity, inspected) = cache.inspect(name, &release.artifacts, &release.files)?;
+        release.integrity = Some(integrity);
+        inspected
+    };
     if source.redistributable {
         for artifact in &mut release.artifacts {
             artifact.urls.push(object_path(artifact));
@@ -731,6 +859,18 @@ fn append_texlive(
     Ok(())
 }
 
+/// The release that a source file already led to.
+fn published_revision<'a>(
+    history: &'a PackageHistory,
+    source: &PackageSource,
+) -> Option<&'a Release> {
+    history
+        .releases
+        .iter()
+        .filter(|published| published.version == source.version)
+        .nth(source.revision.checked_sub(1)?)
+}
+
 fn append_community(
     histories: &mut BTreeMap<String, PackageHistory>,
     name: &str,
@@ -744,17 +884,17 @@ fn append_community(
         .releases
         .iter()
         .filter(|published| published.version == source.version)
-        .collect::<Vec<_>>();
-    let sequence = match published.get(source.revision.wrapping_sub(1)) {
+        .count();
+    let sequence = match published_revision(history, source) {
         Some(existing) if same_content(existing, &release) => existing.sequence,
         Some(_) => {
             return Err(usage(format!(
                 "{name} {} is already published with different content; add a file with `revision = {}`",
                 source.version,
-                published.len() + 1
+                published + 1
             )));
         }
-        None if source.revision == published.len() + 1 => {
+        None if source.revision == published + 1 => {
             push(history, release);
             history.releases.len() as u64
         }
@@ -762,7 +902,7 @@ fn append_community(
             return Err(usage(format!(
                 "{name} {} must use `revision = {}`",
                 source.version,
-                published.len() + 1
+                published + 1
             )));
         }
     };
@@ -807,14 +947,33 @@ fn snapshot_document(
     registry: &str,
     snapshot: &str,
     histories: &BTreeMap<String, PackageHistory>,
-) -> RegistrySnapshot {
+) -> Result<RegistrySnapshot, PqtyError> {
     let mut packages = BTreeMap::new();
     let mut superseded = BTreeMap::<String, Vec<String>>::new();
+    let mut older = BTreeMap::new();
     for (name, history) in histories {
         let Some(current) = history.current() else {
             continue;
         };
         packages.insert(name.clone(), current.clone());
+        let others = history
+            .releases
+            .iter()
+            .filter(|release| release.sequence != current.sequence)
+            .map(|release| {
+                Ok((
+                    release.sequence,
+                    OlderRelease {
+                        version: release.version.clone(),
+                        digest: release.digest()?,
+                        withdrawn: history.withdrawn.get(&release.sequence).cloned(),
+                    },
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, PqtyError>>()?;
+        if !others.is_empty() {
+            older.insert(name.clone(), others);
+        }
         if current.origin != ReleaseOrigin::Community {
             continue;
         }
@@ -836,14 +995,15 @@ fn snapshot_document(
         }
     }
     superseded.retain(|_, requests| !requests.is_empty());
-    RegistrySnapshot {
+    Ok(RegistrySnapshot {
         schema: REGISTRY_SNAPSHOT_SCHEMA.to_string(),
         registry: registry.to_string(),
         snapshot: snapshot.to_string(),
         requires: Vec::new(),
         packages,
         superseded,
-    }
+        older,
+    })
 }
 
 fn object_path(artifact: &Artifact) -> String {
@@ -868,9 +1028,8 @@ fn read_root(output: &Path) -> Result<Option<RegistryRoot>, PqtyError> {
     if !path.is_file() {
         return Ok(None);
     }
-    let root: RegistryRoot = read_json(&path)?;
-    root.validate()?;
-    Ok(Some(root))
+    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    crate::registry::read_local_root(&bytes).map(Some)
 }
 
 fn read_histories(output: &Path) -> Result<BTreeMap<String, PackageHistory>, PqtyError> {

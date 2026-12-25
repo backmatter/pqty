@@ -1,0 +1,98 @@
+# Builds the test papers of the pqty registry. Pull requests build the papers of
+# the entries they change; the weekly run builds all of them with fresh
+# downloads, so that it also notices files that disappeared upstream.
+name: Registry
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - registry/**
+      - src/publish.rs
+      - src/registry.rs
+      - src/registry/**
+      - src/store.rs
+      - src/store/**
+      - xtask/**
+      - .github/actions/texlive/**
+      - .github/workflows/registry.yml
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  papers:
+    name: Registry papers
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up TeX Live
+        uses: ./.github/actions/texlive
+
+      - name: Build the papers of changed entries
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: cargo xtask registry --changed-since "$BASE"
+
+      - name: Build every paper
+        if: github.event_name != 'pull_request'
+        run: cargo xtask registry
+
+      - name: Build published papers from arXiv
+        if: github.event_name != 'pull_request' && !cancelled()
+        run: cargo xtask registry arxiv
+
+      - name: Keep the logs of failed papers
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: registry-logs
+          path: target/registry-logs
+          if-no-files-found: ignore
+
+  published:
+    name: Published registry is current
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Without any option, as on a new computer. This checks the signature.
+      - name: Use the built-in registry
+        run: |
+          cargo build --locked --bin pqty
+          target/debug/pqty search neurips_2025.sty
+
+      # Users are locked out after 60 days; notice a broken publisher earlier.
+      - name: Check that the index was signed recently
+        run: |
+          signed_at="$(curl --fail --silent --show-error --retry 3 \
+            https://backmatter.github.io/registry/registry.json |
+            jq --raw-output .signed | jq .signed_at)"
+          age=$((($(date +%s) - signed_at) / 86400))
+          echo "signed $age day(s) ago"
+          test "$age" -le 14

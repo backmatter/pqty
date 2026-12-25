@@ -35,22 +35,42 @@ pub struct RegistryRoot {
     /// Features a reader must support to use this registry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
+    /// When this document was signed, in seconds since 1970. Absent while a
+    /// registry is not signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_at: Option<u64>,
+    /// When readers stop choosing packages from this document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
     /// Newest snapshot.
     pub latest: String,
     /// Every published snapshot by identifier.
     pub snapshots: BTreeMap<String, SnapshotReference>,
 }
 
-/// Immutable identity of one snapshot document.
+/// Immutable identity of one snapshot, which is published twice: complete, and
+/// with only the packages from outside TeX Live.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotReference {
-    /// SHA-256 of the uncompressed snapshot document.
+    /// SHA-256 of the uncompressed complete document.
     pub digest: String,
-    /// Uncompressed length in bytes.
+    /// Uncompressed size of the complete document in bytes.
+    pub size: u64,
+    /// The document without TeX Live packages, for clients that take those
+    /// from a TeX Live database.
+    pub community: DocumentReference,
+}
+
+/// Immutable identity of one document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentReference {
+    /// SHA-256 of the uncompressed document.
+    pub digest: String,
+    /// Uncompressed size in bytes.
     pub size: u64,
 }
 
-/// Every package release that belongs together on one date.
+/// Every package at one point in time. Published snapshots never change.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistrySnapshot {
     /// Document schema, [`REGISTRY_SNAPSHOT_SCHEMA`].
@@ -68,6 +88,22 @@ pub struct RegistrySnapshot {
     /// `name@version` requests that supply them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub superseded: BTreeMap<String, Vec<String>>,
+    /// Releases that are not current, by package and release number. Their
+    /// records are in the package histories, which nothing else authenticates.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub older: BTreeMap<String, BTreeMap<u64, OlderRelease>>,
+}
+
+/// Identity of a release that is no longer current.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OlderRelease {
+    /// The author's version text.
+    pub version: String,
+    /// [Digest](Release::digest) of the release record.
+    pub digest: String,
+    /// Why the release should no longer be selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<String>,
 }
 
 /// Append-only release history of one package.
@@ -153,6 +189,7 @@ impl RegistryRoot {
         for (id, reference) in &self.snapshots {
             validate_provider_identifier(id, "registry snapshot")?;
             validate_digest(&reference.digest, "registry snapshot digest")?;
+            validate_digest(&reference.community.digest, "registry snapshot digest")?;
         }
         if self.snapshots.contains_key(&self.latest) {
             Ok(())
@@ -194,7 +231,63 @@ impl RegistrySnapshot {
                 return Err(invalid(format!("invalid superseded request for {file}")));
             }
         }
+        for (name, releases) in &self.older {
+            validate_provider_identifier(name, "registry package")?;
+            for release in releases.values() {
+                validate_digest(&release.digest, "older release digest")?;
+                if !valid_version(&release.version) {
+                    return Err(invalid(format!("invalid older version of {name}")));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Newest release of `name` with an exact author version, preferring one
+    /// that has not been withdrawn. The current release is not considered.
+    pub(crate) fn older_version(&self, name: &str, version: &str) -> Option<(u64, &OlderRelease)> {
+        let mut matches = self
+            .older
+            .get(name)?
+            .iter()
+            .rev()
+            .filter(|(_, release)| release.version == version)
+            .map(|(sequence, release)| (*sequence, release));
+        let newest = matches.clone().next();
+        matches
+            .find(|(_, release)| release.withdrawn.is_none())
+            .or(newest)
+    }
+
+    /// Requests for the community packages that ship a file with this name:
+    /// `name`, or `name@version` when only an older release has it.
+    pub(crate) fn suppliers(&self, file: &str) -> Vec<String> {
+        let mut requests = self
+            .packages
+            .iter()
+            .filter(|(_, release)| release.origin == ReleaseOrigin::Community)
+            .filter(|(_, release)| {
+                release
+                    .files
+                    .iter()
+                    .any(|path| path.rsplit('/').next() == Some(file))
+            })
+            .map(|(name, _)| name.clone())
+            .chain(self.superseded.get(file).into_iter().flatten().cloned())
+            .collect::<Vec<_>>();
+        requests.sort();
+        requests
+    }
+
+    /// The same snapshot without the packages imported from TeX Live.
+    pub(crate) fn community(&self) -> Self {
+        let mut document = self.clone();
+        document
+            .packages
+            .retain(|_, release| release.origin == ReleaseOrigin::Community);
+        let packages = &document.packages;
+        document.older.retain(|name, _| packages.contains_key(name));
+        document
     }
 }
 
@@ -236,21 +329,6 @@ impl PackageHistory {
             .iter()
             .rev()
             .find(|release| !self.withdrawn.contains_key(&release.sequence))
-    }
-
-    /// Newest release with the given author version, preferring releases that
-    /// have not been withdrawn.
-    #[must_use]
-    pub fn version(&self, version: &str) -> Option<&Release> {
-        let mut matches = self
-            .releases
-            .iter()
-            .rev()
-            .filter(|release| release.version == version);
-        let newest = matches.clone().next();
-        matches
-            .find(|release| !self.withdrawn.contains_key(&release.sequence))
-            .or(newest)
     }
 }
 
@@ -540,12 +618,8 @@ pub(crate) mod tests {
         };
         history.validate().unwrap();
         assert_eq!(history.current().unwrap().sequence, 2);
-        assert_eq!(history.version("2").unwrap().sequence, 2);
         history.withdrawn.insert(2, "also broken".into());
         assert_eq!(history.current().unwrap().sequence, 1);
-        // An explicitly requested version stays available to old projects.
-        assert_eq!(history.version("2").unwrap().sequence, 3);
-        assert!(history.version("9").is_none());
         history.releases.remove(0);
         assert!(history.validate().is_err(), "numbers must be contiguous");
     }

@@ -7,6 +7,9 @@ store ownership, or supported platforms.
 Security reports belong in the private channel described in
 [SECURITY.md](SECURITY.md), not the public issue tracker.
 
+To add a LaTeX package to the registry, follow
+[this guide](docs/adding-a-package.md).
+
 ## Development setup
 
 The repository pins its minimum supported Rust toolchain. Install
@@ -65,7 +68,8 @@ cargo xtask registry
 ```
 
 It builds the registry into `target/registry` and typesets every paper in
-`registry/papers/` from it. Pass paper names for a focused run. It needs
+`registry/papers/` from it. Pass paper names, or `--changed-since origin/main`,
+for a focused run. It needs
 pdfLaTeX, XeLaTeX, LuaLaTeX, and BibTeX, and downloads packages on first use.
 `cargo xtask registry arxiv` also builds the published papers listed in
 `registry/arxiv.json`; it downloads their sources into `target/`.

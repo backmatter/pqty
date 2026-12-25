@@ -2,23 +2,37 @@
 use std::path::PathBuf;
 
 use crate::cli::args::RemoteSelector;
+use crate::registry::PublicKey;
 use crate::{
     LockFile, PackageRequest, PqtyError, RegistryClient, RegistryKind, RegistryLocation,
     RegistryRequest, TlpdbIndex, load_tlpdb_index,
 };
 
-/// Where providers come from: a TeX Live database or a pqty registry.
+/// Where providers come from: a TeX Live database, a pqty registry, or a
+/// database with packages of a registry on top.
 pub(super) enum IndexSource {
-    Texlive {
-        tlpdb: Option<PathBuf>,
-        request: Option<RegistryRequest>,
-    },
+    Texlive(TexliveSource),
     Registry(RegistrySelection),
+    Layered(TexliveSource, RegistrySelection),
+}
+
+/// A TeX Live package database, by default the installed one.
+pub(super) struct TexliveSource {
+    pub(super) tlpdb: Option<PathBuf>,
+    pub(super) request: Option<RegistryRequest>,
+}
+
+impl TexliveSource {
+    pub(super) fn load(&self) -> Result<TlpdbIndex, PqtyError> {
+        load_tlpdb_index(self.tlpdb.clone(), self.request.as_ref())
+    }
 }
 
 /// A pqty registry snapshot and the packages a project selects from it.
 pub(super) struct RegistrySelection {
     pub(super) location: RegistryLocation,
+    /// Keys that may sign the registry; the built-in ones when empty.
+    pub(super) keys: Vec<PublicKey>,
     /// Exact snapshot, or the newest one.
     pub(super) snapshot: Option<String>,
     /// One request per package name, sorted.
@@ -30,16 +44,21 @@ pub(super) struct RegistrySelection {
 impl IndexSource {
     pub(super) fn load(&self) -> Result<TlpdbIndex, PqtyError> {
         match self {
-            Self::Texlive { tlpdb, request } => load_tlpdb_index(tlpdb.clone(), request.as_ref()),
+            Self::Texlive(texlive) => texlive.load(),
             Self::Registry(selection) => selection
                 .client()?
                 .load(selection.snapshot.as_deref(), &selection.packages),
+            Self::Layered(texlive, selection) => selection.client()?.load_over(
+                texlive.load()?,
+                selection.snapshot.as_deref(),
+                &selection.packages,
+            ),
         }
     }
 
     pub(super) fn request(&self) -> Option<&RegistryRequest> {
         match self {
-            Self::Texlive { request, .. } => request.as_ref(),
+            Self::Texlive(texlive) | Self::Layered(texlive, _) => texlive.request.as_ref(),
             Self::Registry(_) => None,
         }
     }
@@ -47,26 +66,23 @@ impl IndexSource {
 
 impl RegistrySelection {
     pub(super) fn client(&self) -> Result<RegistryClient, PqtyError> {
-        RegistryClient::new(self.location.clone(), self.offline, self.allow_insecure)
+        RegistryClient::new(
+            self.location.clone(),
+            &self.keys,
+            self.offline,
+            self.allow_insecure,
+        )
     }
 
     /// Whether a lock already answers this selection, so that no registry
     /// metadata has to be read. Published snapshots and releases never change.
-    pub(super) fn matches(&self, lock: &LockFile, expected_digest: Option<&str>) -> bool {
-        let [registry] = lock.registries.as_slice() else {
+    pub(super) fn matches(&self, lock: &LockFile) -> bool {
+        let Some(registry) = lock.registries.last() else {
             return false;
         };
         registry.kind == RegistryKind::Pqty
             && self.location.url().is_ok_and(|url| url == registry.url)
             && (self.snapshot.is_none() || self.snapshot == registry.snapshot)
-            && expected_digest.is_none_or(|expected| {
-                let expected = expected.strip_prefix("sha256:").unwrap_or(expected);
-                registry
-                    .metadata_digest
-                    .as_deref()
-                    .and_then(|digest| digest.strip_prefix("sha256:"))
-                    == Some(expected)
-            })
             && self.packages.len() == lock.selections.len()
             && self.packages.iter().all(|request| {
                 lock.selections.iter().any(|selection| {

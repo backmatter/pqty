@@ -116,28 +116,50 @@ pub(crate) fn load_convergence_index(
     offline: bool,
     allow_insecure: bool,
 ) -> Result<(TlpdbIndex, Option<RegistryRequest>), PqtyError> {
-    if let [registry] = lock.registries.as_slice()
-        && registry.kind == RegistryKind::Pqty
-    {
+    let Some((registry, texlive)) = lock
+        .registries
+        .split_last()
+        .filter(|(registry, _)| registry.kind == RegistryKind::Pqty)
+    else {
+        return load_texlive_of_lock(&lock.registries, path, url, offline, allow_insecure);
+    };
+    let (base, request) = if texlive.is_empty() {
         if path.is_some() || url.is_some() {
             return Err(PqtyError::Usage(
                 "this lock pins a pqty registry; --tlpdb and --tlpdb-url do not apply".to_string(),
             ));
         }
-        let location = super::RegistryLocation::from_lock_url(&registry.url)?;
-        let index = super::RegistryClient::new(location, offline, allow_insecure)?
-            .load_locked(registry, &lock.selections)?;
-        return Ok((index, None));
-    }
+        (None, None)
+    } else {
+        let (base, request) = load_texlive_of_lock(texlive, path, url, offline, allow_insecure)?;
+        (Some(base), request)
+    };
+    // The lock identifies every document by digest, so no key is needed.
+    let location = super::RegistryLocation::from_lock_url(&registry.url)?;
+    let index = super::RegistryClient::new(location, &[], offline, allow_insecure)?.load_locked(
+        base,
+        registry,
+        &lock.selections,
+    )?;
+    Ok((index, request))
+}
+
+fn load_texlive_of_lock(
+    registries: &[crate::Registry],
+    path: Option<PathBuf>,
+    url: Option<String>,
+    offline: bool,
+    allow_insecure: bool,
+) -> Result<(TlpdbIndex, Option<RegistryRequest>), PqtyError> {
     let cache_policy = if offline {
         MetadataCachePolicy::Offline
     } else {
         MetadataCachePolicy::Immutable
     };
-    let locked_registry = lock.registries.first();
+    let locked_registry = registries.first();
     if let Some(path) = path {
         let mut index = load_tlpdb_index(Some(path), None)?;
-        if let [registry] = lock.registries.as_slice()
+        if let [registry] = registries
             && registry.kind == RegistryKind::Tlnet
             && registry.url.contains("://")
             && !registry.url.starts_with("file://")
@@ -172,7 +194,7 @@ pub(crate) fn load_convergence_index(
         return Ok((index, Some(request)));
     }
 
-    let [registry] = lock.registries.as_slice() else {
+    let [registry] = registries else {
         return Err(PqtyError::Usage(
             "automatic convergence currently requires exactly one registry in the lock; pass --tlpdb or --tlpdb-url"
                 .to_string(),

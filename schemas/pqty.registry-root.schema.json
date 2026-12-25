@@ -26,6 +26,16 @@
         "minLength": 1
       }
     },
+    "signed_at": {
+      "description": "When this document was signed, in seconds since 1970.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "expires_at": {
+      "description": "When readers stop choosing packages from this document, in seconds since 1970.",
+      "type": "integer",
+      "minimum": 0
+    },
     "latest": {
       "type": "string",
       "minLength": 1
@@ -37,7 +47,8 @@
         "type": "object",
         "required": [
           "digest",
-          "size"
+          "size",
+          "community"
         ],
         "properties": {
           "digest": {
@@ -47,6 +58,24 @@
           "size": {
             "type": "integer",
             "minimum": 1
+          },
+          "community": {
+            "description": "The document without the packages imported from TeX Live.",
+            "type": "object",
+            "required": [
+              "digest",
+              "size"
+            ],
+            "properties": {
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
           }
         }
       }

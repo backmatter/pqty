@@ -18,3 +18,11 @@ format = "file"
 sha256 = "1c9aba814d428d8d90bfdfde53e3ad8edc9f1db0e5f12e052f713fd5b38e483f"
 size = 1343
 files = ["eccvabbrv.sty"]
+
+# The license asks for its text to accompany every copy.
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/paolo-favaro/paper-template/da8c09c40239d5665757527e77388f4716a6564a/LICENSE"]
+format = "file"
+sha256 = "82d8789febf72672fc2c6ce0b3f4b6ae17bad4b7c195b436179d8b71529c81a6"
+size = 1063
+files = [{ from = "LICENSE", to = "tex/latex/eccv/eccv-LICENSE.txt" }]

@@ -9,11 +9,7 @@ use crate::{
     UnresolvedRecord, normalize_runfile, validate_provider_identifier, validate_tds_path,
 };
 
-pub(crate) fn resolved_from(
-    index: &impl PackageRegistry,
-    provider: &str,
-    registry_id: &str,
-) -> ResolvedPackage {
+pub(crate) fn resolved_from(index: &impl PackageRegistry, provider: &str) -> ResolvedPackage {
     let meta = index.package(provider);
     let (version, dependencies) = meta.map_or_else(
         || ("tlrev:unknown".to_string(), Vec::new()),
@@ -39,7 +35,7 @@ pub(crate) fn resolved_from(
         provider: provider.to_string(),
         version,
         source: PackageSource {
-            registry: Some(registry_id.to_string()),
+            registry: Some(index.registry_of(provider).id),
             kind: PackageSourceKind::Registry,
             locator: provider.to_string(),
             container_checksum,
@@ -73,7 +69,8 @@ pub(crate) fn resolved_from(
 pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
     // The scanned manifest, paired with the file extensions each request can match.
     let mut requests: Vec<(String, Vec<&str>, Location)> = Vec::new();
-    lock.unresolved.retain(|item| item.kind != "package");
+    lock.unresolved
+        .retain(|item| item.kind != "package" && item.kind != "font");
     if let Some(class) = &lock.document_class
         && class.resolved_path.is_none()
     {
@@ -101,7 +98,6 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
         }
     }
 
-    let registry_id = index.registry().id;
     let mut closure: BTreeMap<String, ResolvedPackage> = BTreeMap::new();
     let mut queue: VecDeque<String> = VecDeque::new();
 
@@ -111,7 +107,7 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
             [provider] => {
                 let entry = closure
                     .entry((*provider).to_string())
-                    .or_insert_with(|| resolved_from(index, provider, &registry_id));
+                    .or_insert_with(|| resolved_from(index, provider));
                 entry.direct = true;
                 if !entry.satisfies.contains(name) {
                     entry.satisfies.push(name.clone());
@@ -132,9 +128,11 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
         }
     }
 
-    super::inputs::resolve_inputs(lock, index, &registry_id, &mut closure, &mut queue);
+    super::inputs::resolve_inputs(lock, index, &mut closure, &mut queue);
 
-    super::inputs::resolve_graphics(lock, index, &registry_id, &mut closure, &mut queue);
+    super::inputs::resolve_graphics(lock, index, &mut closure, &mut queue);
+
+    super::inputs::resolve_requests(lock, index, &mut closure, &mut queue);
 
     // Expand tlpdb data dependencies, including TLCore and ConTeXt runfiles.
     while let Some(provider) = queue.pop_front() {
@@ -156,7 +154,7 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
                     entry.requested_by.push(provider.clone());
                 }
             } else {
-                let mut entry = resolved_from(index, &dep, &registry_id);
+                let mut entry = resolved_from(index, &dep);
                 entry.requested_by.push(provider.clone());
                 closure.insert(dep.clone(), entry);
                 queue.push_back(dep);
@@ -164,13 +162,17 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
         }
     }
 
-    let registry = index.registry();
-    lock.schema = match registry.kind {
-        RegistryKind::Tlnet => LOCK_SCHEMA,
-        RegistryKind::Pqty => LOCK_SCHEMA_V2,
+    lock.registries = index.registries();
+    lock.schema = if lock
+        .registries
+        .iter()
+        .any(|registry| registry.kind == RegistryKind::Pqty)
+    {
+        LOCK_SCHEMA_V2
+    } else {
+        LOCK_SCHEMA
     }
     .to_string();
-    lock.registries = vec![registry];
     lock.selections = index.selections().to_vec();
     lock.closure = closure.into_values().collect();
     lock.stage = LockStage::Resolved;
@@ -202,12 +204,12 @@ pub fn require_runtime(
         .collect::<BTreeMap<_, _>>();
     let mut queue = VecDeque::new();
 
-    add_required_providers(index, &registry.id, providers, &mut closure, &mut queue)?;
-    add_required_files(index, &registry.id, files, &mut closure, &mut queue)?;
-    expand_runtime_dependencies(index, &registry.id, &mut closure, &mut queue);
+    add_required_providers(index, providers, &mut closure, &mut queue)?;
+    add_required_files(index, files, &mut closure, &mut queue)?;
+    expand_runtime_dependencies(index, &mut closure, &mut queue);
     normalize_runtime_closure(&mut closure);
 
-    lock.registries = vec![registry];
+    lock.registries = index.registries();
     lock.closure = closure.into_values().collect();
     merge_consumer_requirements(lock, files, providers)?;
     lock.stage = LockStage::Resolved;
@@ -230,7 +232,6 @@ fn validate_runtime_registry(lock: &LockFile, registry: &crate::Registry) -> Res
 
 fn add_required_providers(
     index: &TlpdbIndex,
-    registry_id: &str,
     providers: &[String],
     closure: &mut BTreeMap<String, ResolvedPackage>,
     queue: &mut VecDeque<String>,
@@ -245,7 +246,7 @@ fn add_required_providers(
         }
         let entry = closure
             .entry(provider.to_string())
-            .or_insert_with(|| resolved_from(index, provider, registry_id));
+            .or_insert_with(|| resolved_from(index, provider));
         entry.direct = true;
         if !queue.contains(&provider.to_string()) {
             queue.push_back(provider.to_string());
@@ -256,7 +257,6 @@ fn add_required_providers(
 
 fn add_required_files(
     index: &TlpdbIndex,
-    registry_id: &str,
     files: &[String],
     closure: &mut BTreeMap<String, ResolvedPackage>,
     queue: &mut VecDeque<String>,
@@ -292,7 +292,7 @@ fn add_required_files(
         };
         let entry = closure
             .entry(provider.to_string())
-            .or_insert_with(|| resolved_from(index, provider, registry_id));
+            .or_insert_with(|| resolved_from(index, provider));
         entry.direct = true;
         let request = if normalized.contains('/') {
             normalized.clone()
@@ -315,7 +315,6 @@ fn add_required_files(
 
 fn expand_runtime_dependencies(
     index: &TlpdbIndex,
-    registry_id: &str,
     closure: &mut BTreeMap<String, ResolvedPackage>,
     queue: &mut VecDeque<String>,
 ) {
@@ -336,7 +335,7 @@ fn expand_runtime_dependencies(
                     entry.requested_by.push(provider.clone());
                 }
             } else {
-                let mut entry = resolved_from(index, &dependency, registry_id);
+                let mut entry = resolved_from(index, &dependency);
                 entry.requested_by.push(provider.clone());
                 closure.insert(dependency.clone(), entry);
                 queue.push_back(dependency);

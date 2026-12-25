@@ -1,0 +1,80 @@
+name: Set up TeX Live
+description: Install the small TeX Live that supplies the engines for tests, from a cache when possible.
+
+runs:
+  using: composite
+  steps:
+    - name: Restore TeX Live
+      id: texlive-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/texlive
+        key: texlive-linux-x86_64-2026-2026-07-26-acceptance-v1
+
+    - name: Install TeX Live
+      if: steps.texlive-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        TEXLIVE_INSTALLER_SHA256: bf28c57398760416f433777f86cfa649cdee0cd6edb42ddf258e91daad91893a
+        TEXLIVE_REPOSITORY: https://texlive.info/tlnet-archive/2026/07/26/tlnet
+      run: |
+        set -euo pipefail
+        installer_dir="$RUNNER_TEMP/install-texlive"
+        installer_archive="$RUNNER_TEMP/install-tl-unx.tar.gz"
+        profile="$RUNNER_TEMP/texlive.profile"
+        mkdir --parents "$installer_dir"
+        curl \
+          --fail \
+          --location \
+          --retry 3 \
+          --retry-all-errors \
+          --output "$installer_archive" \
+          "$TEXLIVE_REPOSITORY/install-tl-unx.tar.gz"
+        printf '%s  %s\n' \
+          "$TEXLIVE_INSTALLER_SHA256" \
+          "$installer_archive" |
+          sha256sum --check -
+        tar \
+          --extract \
+          --file "$installer_archive" \
+          --gzip \
+          --directory "$installer_dir" \
+          --strip-components=1
+        printf '%s\n' \
+          "selected_scheme scheme-infraonly" \
+          "TEXDIR $HOME/texlive" \
+          "TEXMFCONFIG $HOME/.texlive/texmf-config" \
+          "TEXMFHOME $HOME/texmf" \
+          "TEXMFLOCAL $HOME/texlive/texmf-local" \
+          "TEXMFSYSCONFIG $HOME/texlive/texmf-config" \
+          "TEXMFSYSVAR $HOME/texlive/texmf-var" \
+          "TEXMFVAR $HOME/texlive/texmf-var" \
+          "option_doc 0" \
+          "option_src 0" \
+          > "$profile"
+        "$installer_dir/install-tl" \
+          --profile="$profile" \
+          --repository="$TEXLIVE_REPOSITORY"
+        export PATH="$HOME/texlive/bin/x86_64-linux:$PATH"
+        "$HOME/texlive/bin/x86_64-linux/tlmgr" \
+          option repository "$TEXLIVE_REPOSITORY"
+        "$HOME/texlive/bin/x86_64-linux/tlmgr" option autobackup 0
+        "$HOME/texlive/bin/x86_64-linux/tlmgr" install \
+          latex-bin \
+          xetex \
+          bibtex \
+          biber \
+          amsfonts \
+          xcolor
+        "$HOME/texlive/bin/x86_64-linux/luaotfload-tool" --update --force
+
+    - name: Save TeX Live
+      if: steps.texlive-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/texlive
+        key: ${{ steps.texlive-cache.outputs.cache-primary-key }}
+
+    - name: Add TeX Live to PATH
+      shell: bash
+      run: echo "$HOME/texlive/bin/x86_64-linux" >> "$GITHUB_PATH"

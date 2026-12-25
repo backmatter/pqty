@@ -127,9 +127,26 @@ pub enum PackageByteSource {
         /// Whether explicitly recorded HTTP locations are permitted.
         allow_insecure: bool,
     },
+    /// TeX Live packages from one source, and pqty registry releases from
+    /// another.
+    Layered {
+        /// Source of the TeX Live packages.
+        texlive: Box<Self>,
+        /// Source of the registry releases.
+        artifacts: Box<Self>,
+    },
 }
 
 impl PackageByteSource {
+    /// The source of one package, which a registry release describes or not.
+    fn of_provider(&self, released: bool) -> &Self {
+        match self {
+            Self::Layered { artifacts, .. } if released => artifacts,
+            Self::Layered { texlive, .. } => texlive,
+            source => source,
+        }
+    }
+
     /// Read runfiles from an installed TeX Live root (the directory containing
     /// `texmf-dist`).
     pub fn local_texlive(texmf_root: impl Into<PathBuf>) -> Self {
@@ -215,13 +232,28 @@ pub(crate) fn byte_source(
     registry: Option<&RegistryRequest>,
     index: &TlpdbIndex,
 ) -> Result<PackageByteSource, PqtyError> {
-    if let Some(pinned) = &index.pinned {
-        return Ok(PackageByteSource::Artifacts {
-            cache_dir: default_cache_dir().join("containers"),
-            offline: pinned.offline,
-            allow_insecure: pinned.allow_insecure,
-        });
-    }
+    let Some(pinned) = &index.pinned else {
+        return texlive_source(registry, index);
+    };
+    let artifacts = PackageByteSource::Artifacts {
+        cache_dir: default_cache_dir().join("containers"),
+        offline: pinned.offline,
+        allow_insecure: pinned.allow_insecure,
+    };
+    Ok(if pinned.layered {
+        PackageByteSource::Layered {
+            texlive: Box::new(texlive_source(registry, index)?),
+            artifacts: Box::new(artifacts),
+        }
+    } else {
+        artifacts
+    })
+}
+
+fn texlive_source(
+    registry: Option<&RegistryRequest>,
+    index: &TlpdbIndex,
+) -> Result<PackageByteSource, PqtyError> {
     if let Some(registry) = registry {
         registry.validate()?;
         let base = tlnet_base_from_tlpdb_url(&registry.url).ok_or_else(|| {
@@ -255,10 +287,14 @@ pub(crate) fn local_source_matches_lock(
     store: &Path,
 ) -> bool {
     use sha2::{Digest as _, Sha256};
-    let PackageByteSource::Local { texmf_root } = source else {
+    let PackageByteSource::Local { texmf_root } = source.of_provider(false) else {
         return false;
     };
     lock.closure.iter().all(|entry| {
+        // Checksums fix what a registry release contains.
+        if !entry.source.artifacts.is_empty() {
+            return true;
+        }
         let Ok(manifest) = object::load_store_manifest(store, entry) else {
             return false;
         };
@@ -316,7 +352,12 @@ fn visit_provider_files(
     for runfile in runfiles {
         validate_tds_path(runfile, "registry runfile")?;
     }
-    match source {
+    match source.of_provider(!artifacts.is_empty()) {
+        PackageByteSource::Layered { .. } => {
+            return Err(PqtyError::Usage(
+                "package sources cannot be layered twice".to_string(),
+            ));
+        }
         PackageByteSource::Local { texmf_root } => {
             for runfile in runfiles {
                 let (placement, _) = normalize_runfile(runfile);
@@ -428,8 +469,8 @@ use registry_cache::{default_cache_dir, human_bytes};
 #[cfg(test)]
 pub(crate) use archive::BoundedWriter;
 pub(crate) use http::read_bounded;
-pub(crate) use hydrate::add_trace_providers;
 pub use hydrate::hydrate_lock;
+pub(crate) use hydrate::{add_trace_providers, missing_font};
 pub use install::{install_locked, materialize_from_store};
 pub(crate) use install::{install_locked_with_policy, tree_matches_lock};
 pub(crate) use registry_cache::{

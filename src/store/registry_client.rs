@@ -5,14 +5,24 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
-use super::http::{HttpGetOutcome, get_with_retry, read_bounded, validate_remote_url};
+use super::http::{
+    HttpGetOutcome, get_with_retry, get_with_safe_redirects_classified, read_bounded,
+    validate_remote_url,
+};
 use super::registry_cache::default_cache_dir;
+use crate::registry::{
+    DEFAULT_REGISTRY, PublicKey, check_current, read_local_root, read_signed_root, unix_time,
+};
 use crate::{
     MAX_TLPDB_COMPRESSED_BYTES, MAX_TLPDB_EXPANDED_BYTES, PackageHistory, PackageRequest,
     PqtyError, Registry, RegistryKind, RegistryRoot, RegistrySnapshot, Release, Selection,
     SnapshotReference, TlpdbIndex, atomic_write, progress, validate_provider_identifier,
 };
 
+/// A snapshot, its identity for locks, and the releases a project selected.
+type Selected = (Registry, RegistrySnapshot, Vec<(Selection, Release)>);
+
+const ROOT: &str = "registry.json";
 const MAX_ROOT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_HISTORY_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -36,6 +46,15 @@ impl RegistryLocation {
             .map_err(|source| PqtyError::Io { path, source })
     }
 
+    /// The registry to use when nothing names one. `PQTY_REGISTRY` replaces it,
+    /// for example with a mirror inside an organisation.
+    pub(crate) fn default_registry(allow_insecure: bool) -> Result<Self, PqtyError> {
+        match std::env::var("PQTY_REGISTRY") {
+            Ok(value) if !value.is_empty() => Self::parse(&value, allow_insecure),
+            _ => Ok(Self::Url(DEFAULT_REGISTRY.to_string())),
+        }
+    }
+
     pub(crate) fn from_lock_url(url: &str) -> Result<Self, PqtyError> {
         // Transport policy is applied again when the client fetches.
         Self::parse(url, true)
@@ -55,66 +74,150 @@ impl RegistryLocation {
 /// Fetches, verifies, and caches registry documents.
 pub(crate) struct RegistryClient {
     location: RegistryLocation,
+    keys: Vec<PublicKey>,
     cache: PathBuf,
     offline: bool,
     allow_insecure: bool,
+    /// Seconds since 1970, fixed for the lifetime of the client.
+    now: u64,
+    /// Whether to try again when the host does not answer.
+    retry: bool,
 }
 
 /// Hex digits of a digest that name a cached file or directory. Two complete
 /// digests in one path exceed the 260 characters that Windows allows.
 const CACHE_NAME_LENGTH: usize = 32;
 
+/// Which packages of a snapshot a client needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    /// All of them.
+    Complete,
+    /// Only those from outside TeX Live.
+    Community,
+}
+
+impl Scope {
+    fn document(self, snapshot: &str) -> String {
+        match self {
+            Self::Complete => format!("snapshots/{snapshot}.json.gz"),
+            Self::Community => format!("snapshots/{snapshot}.community.json.gz"),
+        }
+    }
+
+    fn digest(self, reference: &SnapshotReference) -> &str {
+        match self {
+            Self::Complete => &reference.digest,
+            Self::Community => &reference.community.digest,
+        }
+    }
+}
+
 impl RegistryClient {
+    /// `keys` may sign the registry; without any, the built-in ones may.
     pub(crate) fn new(
         location: RegistryLocation,
+        keys: &[PublicKey],
         offline: bool,
         allow_insecure: bool,
     ) -> Result<Self, PqtyError> {
-        Self::with_cache(location, &default_cache_dir(), offline, allow_insecure)
+        Self::with_cache(
+            location,
+            keys,
+            &default_cache_dir(),
+            offline,
+            allow_insecure,
+            unix_time(),
+        )
     }
 
     pub(crate) fn with_cache(
         location: RegistryLocation,
+        keys: &[PublicKey],
         cache: &Path,
         offline: bool,
         allow_insecure: bool,
+        now: u64,
     ) -> Result<Self, PqtyError> {
         let key = hex::encode(Sha256::digest(location.url()?.as_bytes()));
         let key = &key[..CACHE_NAME_LENGTH];
         Ok(Self {
             location,
+            keys: if keys.is_empty() {
+                PublicKey::defaults()?
+            } else {
+                keys.to_vec()
+            },
             cache: cache.join("registries").join(key),
             offline,
             allow_insecure,
+            now,
+            retry: true,
         })
+    }
+
+    /// Give up after one attempt, for lookups that nothing depends on.
+    pub(crate) fn without_retries(mut self) -> Self {
+        self.retry = false;
+        self
     }
 
     /// The registry entry point. A reader that already knows `snapshot` can use
     /// a cached entry point, because published snapshots never change.
     pub(crate) fn root(&self, snapshot: Option<&str>) -> Result<RegistryRoot, PqtyError> {
-        let cached = self.cached::<RegistryRoot>("registry.json", MAX_ROOT_BYTES)?;
+        let RegistryLocation::Url(url) = &self.location else {
+            return read_local_root(&self.fetch(ROOT, MAX_ROOT_BYTES)?);
+        };
+        // A cached index is checked like a fetched one: other programs can
+        // write to the cache directory.
+        let cached = self
+            .cached_bytes(ROOT, MAX_ROOT_BYTES)?
+            .and_then(|bytes| read_signed_root(&bytes, &self.keys, url).ok());
         if let Some(root) = &cached
-            && snapshot.is_some_and(|id| root.snapshots.contains_key(id))
+            && (self.offline || snapshot.is_some_and(|id| root.snapshots.contains_key(id)))
         {
-            root.validate()?;
             return Ok(root.clone());
         }
-        let bytes = self.fetch("registry.json", MAX_ROOT_BYTES)?;
-        let root: RegistryRoot = serde_json::from_slice(&bytes)?;
-        root.validate()?;
-        if let Some(previous) = cached
-            && let Some((id, _)) = previous.snapshots.iter().find(|(id, reference)| {
-                root.snapshots
-                    .get(*id)
-                    .is_some_and(|current| current != *reference)
-            })
-        {
-            return Err(usage(format!(
-                "registry {} changed the published snapshot {id}; refusing to use it",
-                root.id
-            )));
+        let bytes = match self.fetch(ROOT, MAX_ROOT_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if let Some(root) = cached
+                    && check_current(&root, url, self.now).is_ok()
+                {
+                    eprintln!("pqty: {error}; using the cached registry index");
+                    return Ok(root);
+                }
+                return Err(error);
+            }
+        };
+        let root = read_signed_root(&bytes, &self.keys, url)?;
+        if let Some(previous) = cached {
+            if let Some(id) = previous
+                .snapshots
+                .iter()
+                .find(|(id, reference)| {
+                    root.snapshots
+                        .get(*id)
+                        .is_some_and(|current| current != *reference)
+                })
+                .map(|(id, _)| id)
+            {
+                return Err(usage(format!(
+                    "registry {} changed the published snapshot {id}; refusing to use it",
+                    root.id
+                )));
+            }
+            // A cache on the way may lag behind. Never go back to its copy.
+            if root.signed_at < previous.signed_at {
+                check_current(&previous, url, self.now)?;
+                eprintln!(
+                    "pqty: {url} answered with an older registry index than before; keeping the newer one"
+                );
+                return Ok(previous);
+            }
         }
-        self.store("registry.json", &bytes)?;
+        check_current(&root, url, self.now)?;
+        self.store(ROOT, &bytes)?;
         Ok(root)
     }
 
@@ -124,52 +227,102 @@ impl RegistryClient {
         snapshot: Option<&str>,
         requests: &[PackageRequest],
     ) -> Result<TlpdbIndex, PqtyError> {
-        let (root, id, document) = self.open(snapshot)?;
+        let (record, document, selected) = self.select(snapshot, requests, Scope::Complete)?;
+        TlpdbIndex::from_snapshot(
+            document,
+            record,
+            selected,
+            self.offline,
+            self.allow_insecure,
+        )
+    }
+
+    /// Add the project's selections to a TeX Live database.
+    pub(crate) fn load_over(
+        &self,
+        texlive: TlpdbIndex,
+        snapshot: Option<&str>,
+        requests: &[PackageRequest],
+    ) -> Result<TlpdbIndex, PqtyError> {
+        let (record, document, selected) = self.select(snapshot, requests, Scope::Community)?;
+        texlive.with_community(
+            document,
+            record,
+            selected,
+            self.offline,
+            self.allow_insecure,
+        )
+    }
+
+    fn select(
+        &self,
+        snapshot: Option<&str>,
+        requests: &[PackageRequest],
+        scope: Scope,
+    ) -> Result<Selected, PqtyError> {
+        let (record, document) = self.open_scope(snapshot, scope)?;
         let mut selected = Vec::with_capacity(requests.len());
         for request in requests {
             let release = self.release(&document, request)?;
             selected.push((release.selection(&request.name)?, release));
         }
-        self.index(&root, &id, document, selected)
+        self.locate(record, document, selected)
     }
 
-    /// The registry entry point, chosen snapshot identifier, and its document.
-    pub(crate) fn open(
+    /// The chosen snapshot, or the newest one.
+    pub(crate) fn open(&self, snapshot: Option<&str>) -> Result<RegistrySnapshot, PqtyError> {
+        Ok(self.open_scope(snapshot, Scope::Complete)?.1)
+    }
+
+    /// The same without the packages imported from TeX Live.
+    pub(crate) fn open_community(&self) -> Result<RegistrySnapshot, PqtyError> {
+        Ok(self.open_scope(None, Scope::Community)?.1)
+    }
+
+    fn open_scope(
         &self,
         snapshot: Option<&str>,
-    ) -> Result<(RegistryRoot, String, RegistrySnapshot), PqtyError> {
+        scope: Scope,
+    ) -> Result<(Registry, RegistrySnapshot), PqtyError> {
         let snapshot = snapshot.filter(|id| *id != "latest");
         let root = self.root(snapshot)?;
-        let id = snapshot.unwrap_or(&root.latest).to_string();
-        let reference = root.snapshots.get(&id).ok_or_else(|| {
+        let id = snapshot.unwrap_or(&root.latest);
+        let reference = root.snapshots.get(id).ok_or_else(|| {
             usage(format!(
                 "registry {} has no snapshot {id}; the newest is {}",
                 root.id, root.latest
             ))
         })?;
-        let document = self.snapshot(&id, reference)?;
-        Ok((root, id, document))
+        let digest = scope.digest(reference);
+        let document = self.snapshot(id, digest, scope)?;
+        let record = Registry {
+            id: root.id.clone(),
+            kind: RegistryKind::Pqty,
+            url: self.location.url()?,
+            snapshot: Some(id.to_string()),
+            metadata_digest: Some(digest.to_string()),
+        };
+        Ok((record, document))
     }
 
-    /// Reload exactly what a lock records.
+    /// Reload exactly what a lock records, on top of the TeX Live database it
+    /// names if it has one. The lock identifies every document by digest, so
+    /// this needs no index and works after its signature expired.
     pub(crate) fn load_locked(
         &self,
+        texlive: Option<TlpdbIndex>,
         registry: &Registry,
         selections: &[Selection],
     ) -> Result<TlpdbIndex, PqtyError> {
-        let snapshot = registry
-            .snapshot
-            .as_deref()
-            .ok_or_else(|| usage("the lock does not name a registry snapshot"))?;
-        let (root, id, document) = self.open(Some(snapshot))?;
-        let reference = &root.snapshots[&id];
-        if Some(reference.digest.as_str()) != registry.metadata_digest.as_deref() {
-            return Err(usage(format!(
-                "registry snapshot {id} does not match the lock\n  locked:   {}\n  registry: {}",
-                registry.metadata_digest.as_deref().unwrap_or("none"),
-                reference.digest
-            )));
-        }
+        let (Some(snapshot), Some(digest)) = (&registry.snapshot, &registry.metadata_digest) else {
+            return Err(usage("the lock does not identify a registry snapshot"));
+        };
+        let scope = if texlive.is_some() {
+            Scope::Community
+        } else {
+            Scope::Complete
+        };
+        let document = self.snapshot(snapshot, digest, scope)?;
         let mut selected = Vec::with_capacity(selections.len());
         for selection in selections {
             let release = match document.packages.get(&selection.package) {
@@ -187,14 +340,27 @@ impl RegistryClient {
                     })?,
             };
             if release.digest()? != selection.digest {
-                return Err(usage(format!(
-                    "registry changed the published release {}@{}; refusing to use it",
-                    selection.package, selection.version
-                )));
+                return Err(changed_release(&selection.package, &selection.version));
             }
             selected.push((selection.clone(), release));
         }
-        self.index(&root, &id, document, selected)
+        let (record, document, selected) = self.locate(registry.clone(), document, selected)?;
+        match texlive {
+            Some(texlive) => texlive.with_community(
+                document,
+                record,
+                selected,
+                self.offline,
+                self.allow_insecure,
+            ),
+            None => TlpdbIndex::from_snapshot(
+                document,
+                record,
+                selected,
+                self.offline,
+                self.allow_insecure,
+            ),
+        }
     }
 
     /// The release a request selects: the snapshot's own unless another exact
@@ -216,31 +382,43 @@ impl RegistryClient {
         if current.version == version {
             return Ok(current.clone());
         }
-        let history = self.history(&request.name)?;
-        history.version(version).cloned().ok_or_else(|| {
-            let mut known = history
-                .releases
-                .iter()
-                .rev()
-                .map(|release| release.version.as_str())
-                .collect::<Vec<_>>();
+        let Some((sequence, older)) = snapshot.older_version(&request.name, version) else {
+            let mut known = vec![current.version.as_str()];
+            known.extend(
+                snapshot
+                    .older
+                    .get(&request.name)
+                    .into_iter()
+                    .flat_map(|releases| releases.values().rev())
+                    .map(|release| release.version.as_str()),
+            );
             known.dedup();
             known.truncate(10);
-            usage(format!(
+            return Err(usage(format!(
                 "package {} has no version {version}; available: {}",
                 request.name,
                 known.join(", ")
-            ))
-        })
+            )));
+        };
+        let release = self
+            .history(&request.name)?
+            .releases
+            .into_iter()
+            .find(|release| release.sequence == sequence)
+            .filter(|release| release.digest().is_ok_and(|digest| digest == older.digest));
+        release.ok_or_else(|| changed_release(&request.name, version))
     }
 
-    /// The append-only release history of one package.
+    /// The release history of one package. It is not signed: compare a record
+    /// with the digest that a snapshot or a lock gives before using it.
     pub(crate) fn history(&self, name: &str) -> Result<PackageHistory, PqtyError> {
         validate_provider_identifier(name, "registry package")?;
         let relative = format!("packages/{name}.json");
         let history: PackageHistory = if self.offline && self.is_remote() {
-            self.cached(&relative, MAX_HISTORY_BYTES)?
-                .ok_or_else(|| usage(format!("offline mode requires cached releases of {name}")))?
+            let bytes = self
+                .cached_bytes(&relative, MAX_HISTORY_BYTES)?
+                .ok_or_else(|| usage(format!("offline mode requires cached releases of {name}")))?;
+            serde_json::from_slice(&bytes)?
         } else {
             let bytes = self.fetch(&relative, MAX_HISTORY_BYTES)?;
             let history = serde_json::from_slice(&bytes)?;
@@ -264,56 +442,41 @@ impl RegistryClient {
         serde_json::from_slice(&bytes).ok()
     }
 
-    fn index(
+    /// Make every download location absolute.
+    fn locate(
         &self,
-        root: &RegistryRoot,
-        id: &str,
+        record: Registry,
         mut document: RegistrySnapshot,
         mut selected: Vec<(Selection, Release)>,
-    ) -> Result<TlpdbIndex, PqtyError> {
+    ) -> Result<Selected, PqtyError> {
         let base = self.location.url()?;
-        for release in document
+        for url in document
             .packages
             .values_mut()
             .chain(selected.iter_mut().map(|(_, release)| release))
+            .flat_map(|release| &mut release.artifacts)
+            .flat_map(|artifact| &mut artifact.urls)
         {
-            for url in release
-                .artifacts
-                .iter_mut()
-                .flat_map(|artifact| &mut artifact.urls)
-            {
-                *url = artifact_url(&base, url)?;
-            }
+            *url = artifact_url(&base, url)?;
         }
-        TlpdbIndex::from_snapshot(
-            document,
-            Registry {
-                id: root.id.clone(),
-                kind: RegistryKind::Pqty,
-                url: base,
-                snapshot: Some(id.to_string()),
-                metadata_digest: Some(root.snapshots[id].digest.clone()),
-            },
-            selected,
-            self.offline,
-            self.allow_insecure,
-        )
+        Ok((record, document, selected))
     }
 
     fn snapshot(
         &self,
         id: &str,
-        reference: &SnapshotReference,
+        digest: &str,
+        scope: Scope,
     ) -> Result<RegistrySnapshot, PqtyError> {
         validate_provider_identifier(id, "registry snapshot")?;
-        let hex = reference.digest.trim_start_matches("sha256:");
+        let hex = digest.trim_start_matches("sha256:");
         // The name only finds the document: its full digest is checked below.
         let name = &hex[..CACHE_NAME_LENGTH.min(hex.len())];
         let cached = self.cache.join("snapshots").join(format!("{name}.json"));
         let bytes = match super::http::read_file_bounded(&cached, MAX_TLPDB_EXPANDED_BYTES) {
             Ok(bytes) if hex::encode(Sha256::digest(&bytes)) == hex => bytes,
             _ => {
-                let relative = format!("snapshots/{id}.json.gz");
+                let relative = scope.document(id);
                 let compressed = self.fetch(&relative, MAX_TLPDB_COMPRESSED_BYTES)?;
                 let bytes = read_bounded(
                     flate2::read::GzDecoder::new(compressed.as_slice()),
@@ -323,8 +486,7 @@ impl RegistryClient {
                 let actual = hex::encode(Sha256::digest(&bytes));
                 if actual != hex {
                     return Err(usage(format!(
-                        "registry snapshot {id} checksum mismatch\n  expected: {}\n  got:      sha256:{actual}",
-                        reference.digest
+                        "registry snapshot {id} checksum mismatch\n  expected: {digest}\n  got:      sha256:{actual}"
                     )));
                 }
                 if self.is_remote() {
@@ -361,7 +523,7 @@ impl RegistryClient {
             )));
         }
         let url = format!("{base}/{relative}");
-        let outcome = get_with_retry(&url, self.allow_insecure, None, None, |attempt| {
+        let started = |attempt| {
             progress::download_start(
                 progress::DownloadCategory::Registry,
                 relative,
@@ -369,7 +531,14 @@ impl RegistryClient {
                 attempt,
                 None,
             );
-        })?;
+        };
+        let outcome = if self.retry {
+            get_with_retry(&url, self.allow_insecure, None, None, started)?
+        } else {
+            started(1);
+            get_with_safe_redirects_classified(&url, self.allow_insecure, None, None)
+                .map_err(|failure| failure.error)?
+        };
         match outcome {
             HttpGetOutcome::Response(response) => {
                 read_bounded(response.into_body().into_reader().by_ref(), limit, &url)
@@ -379,18 +548,12 @@ impl RegistryClient {
     }
 
     /// A previously fetched document. Local registries are always read afresh.
-    fn cached<T: serde::de::DeserializeOwned>(
-        &self,
-        relative: &str,
-        limit: u64,
-    ) -> Result<Option<T>, PqtyError> {
+    fn cached_bytes(&self, relative: &str, limit: u64) -> Result<Option<Vec<u8>>, PqtyError> {
         let path = self.cache.join(relative);
         if !self.is_remote() || !path.is_file() {
             return Ok(None);
         }
-        Ok(Some(serde_json::from_slice(
-            &super::http::read_file_bounded(&path, limit)?,
-        )?))
+        super::http::read_file_bounded(&path, limit).map(Some)
     }
 
     fn store(&self, relative: &str, bytes: &[u8]) -> Result<(), PqtyError> {
@@ -409,6 +572,12 @@ fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), PqtyError> {
         source,
     })?;
     atomic_write(path, bytes)
+}
+
+fn changed_release(package: &str, version: &str) -> PqtyError {
+    usage(format!(
+        "registry changed the published release {package}@{version}; refusing to use it"
+    ))
 }
 
 fn usage(message: impl Into<String>) -> PqtyError {

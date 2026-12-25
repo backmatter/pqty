@@ -45,6 +45,9 @@ pub struct TlpdbIndex {
 /// The pqty registry snapshot behind an index, and how to fetch its artifacts.
 pub(crate) struct PinnedRegistry {
     pub(crate) record: Registry,
+    /// Whether the index is a TeX Live database with community packages added,
+    /// so that `releases` describes only those.
+    pub(crate) layered: bool,
     pub(crate) offline: bool,
     pub(crate) allow_insecure: bool,
     pub(crate) releases: BTreeMap<String, Release>,
@@ -629,6 +632,7 @@ impl TlpdbIndex {
             origin: None,
             pinned: Some(PinnedRegistry {
                 record,
+                layered: false,
                 offline,
                 allow_insecure,
                 releases,
@@ -636,6 +640,96 @@ impl TlpdbIndex {
                 suggestions,
             }),
         })
+    }
+
+    /// Add the community packages of a pqty registry to a TeX Live database.
+    ///
+    /// The database keeps its identity, its files, and its version of every
+    /// package. The rules of [`Self::from_snapshot`] decide which community
+    /// packages take part in filename lookup.
+    pub(crate) fn with_community(
+        mut self,
+        snapshot: RegistrySnapshot,
+        record: Registry,
+        selected: Vec<(Selection, Release)>,
+        offline: bool,
+        allow_insecure: bool,
+    ) -> Result<Self, PqtyError> {
+        let mut releases = snapshot.packages;
+        releases.retain(|_, release| release.origin == ReleaseOrigin::Community);
+        let mut selections = Vec::with_capacity(selected.len());
+        for (selection, release) in selected {
+            if release.origin == ReleaseOrigin::Texlive {
+                return Err(PqtyError::Usage(format!(
+                    "{} belongs to TeX Live, whose database already decides its version; remove it from [packages], or do not name a database",
+                    selection.package
+                )));
+            }
+            releases.insert(selection.package.clone(), release);
+            selections.push(selection);
+        }
+        selections.sort();
+        let chosen = selections
+            .iter()
+            .map(|selection| selection.package.clone())
+            .collect::<BTreeSet<_>>();
+        let admitted = admitted_community_packages(&chosen, &releases)?;
+        let mut suggestions = snapshot.superseded;
+        for (name, release) in &releases {
+            let available = admitted.contains(name);
+            if self.packages.contains_key(name) {
+                if available {
+                    return Err(PqtyError::Usage(format!(
+                        "TeX Live now ships its own {name}; remove it from the selected packages"
+                    )));
+                }
+                continue;
+            }
+            if available {
+                self.packages.insert(name.clone(), index_package(release)?);
+            }
+            for path in &release.files {
+                let file = path.rsplit('/').next().unwrap_or(path).to_string();
+                if !available {
+                    suggestions.entry(file).or_default().push(name.clone());
+                    continue;
+                }
+                for (owners, key) in [(&mut self.by_file, file), (&mut self.by_path, path.clone())]
+                {
+                    let owners = owners.entry(key).or_default();
+                    if chosen.contains(name) {
+                        owners.retain(|owner| chosen.contains(owner));
+                    }
+                    // A dependency gives way to the project's own choice and
+                    // to the distribution, but never hides another one.
+                    if chosen.contains(name)
+                        || owners
+                            .iter()
+                            .all(|owner| releases.contains_key(owner) && !chosen.contains(owner))
+                    {
+                        owners.push(name.clone());
+                    }
+                    owners.sort();
+                    owners.dedup();
+                }
+            }
+        }
+        for requests in suggestions.values_mut() {
+            requests.sort();
+            requests.dedup();
+        }
+        // What is left names the packages that come from this registry.
+        releases.retain(|name, _| admitted.contains(name));
+        self.pinned = Some(PinnedRegistry {
+            record,
+            layered: true,
+            offline,
+            allow_insecure,
+            releases,
+            selections,
+            suggestions,
+        });
+        Ok(self)
     }
 
     /// Registry packages that ship `file` but were not selected by the project,
@@ -856,8 +950,38 @@ impl PackageRegistry for TlpdbIndex {
             .map_or(&[], |pinned| pinned.selections.as_slice())
     }
 
+    fn providers_of_font(&self, name: &str) -> Vec<(String, String)> {
+        let key = crate::source::font_key(name);
+        self.by_file
+            .iter()
+            .filter(|(file, _)| crate::source::is_font_file(file, &key))
+            .flat_map(|(file, owners)| {
+                owners
+                    .iter()
+                    .map(move |owner| (owner.clone(), file.clone()))
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn registries(&self) -> Vec<Registry> {
+        let mut registries = vec![self.registry()];
+        if let Some(pinned) = self.pinned.as_ref().filter(|pinned| pinned.layered) {
+            registries.push(pinned.record.clone());
+        }
+        registries
+    }
+
+    fn registry_of(&self, provider: &str) -> Registry {
+        match &self.pinned {
+            Some(pinned) if pinned.releases.contains_key(provider) => pinned.record.clone(),
+            _ => self.registry(),
+        }
+    }
+
     fn registry(&self) -> Registry {
-        if let Some(pinned) = &self.pinned {
+        if let Some(pinned) = self.pinned.as_ref().filter(|pinned| !pinned.layered) {
             return pinned.record.clone();
         }
         match &self.origin {
