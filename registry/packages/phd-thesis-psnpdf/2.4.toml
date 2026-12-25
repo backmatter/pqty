@@ -1,0 +1,13 @@
+version = "2.4"
+released = "2026-04-28"
+description = "PhD thesis class originally for Cambridge University Engineering Department"
+homepage = "https://github.com/kks32/phd-thesis-template"
+license = "MIT"
+redistributable = true
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/kks32/phd-thesis-template/8d6c2d59790d93ef58e50f908d98d49e00b4fb1d/PhDThesisPSnPDF.cls"]
+format = "file"
+sha256 = "08bdb2c28523c0599e87845a30e65953c8d9122fd62bec010e4fb74f12558ad8"
+size = 39282
+files = ["PhDThesisPSnPDF.cls"]

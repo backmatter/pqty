@@ -1,0 +1,19 @@
+version = "2025-08-19"
+released = "2025-08-19"
+description = "Style for papers at ACL, EMNLP, NAACL and other *ACL venues"
+homepage = "https://github.com/acl-org/acl-style-files"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/acl-org/acl-style-files/d5adc823ff0f80f98c80405ca0ab66c68e684409/acl.sty"]
+format = "file"
+sha256 = "19dfeddc2c0e448f3926a0bef048a9db3f3611b46265b760caabd7ada4f361de"
+size = 11615
+files = ["acl.sty"]
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/acl-org/acl-style-files/d5adc823ff0f80f98c80405ca0ab66c68e684409/acl_natbib.bst"]
+format = "file"
+sha256 = "6fbb306202290f4b68e74ac1460a8b27398500cb6dfeb4492e74c457eae7cd1e"
+size = 45442
+files = ["acl_natbib.bst"]

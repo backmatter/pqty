@@ -1,0 +1,20 @@
+version = "2026"
+released = "2026-01-12"
+description = "ECCV conference paper style, for use with llncs"
+homepage = "https://github.com/paolo-favaro/paper-template"
+license = "MIT"
+redistributable = true
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/paolo-favaro/paper-template/da8c09c40239d5665757527e77388f4716a6564a/eccv.sty"]
+format = "file"
+sha256 = "07785f87dd4741a761e5064d6752e59dbca308b7999de35df983e70dc0a33d80"
+size = 9117
+files = ["eccv.sty"]
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/paolo-favaro/paper-template/da8c09c40239d5665757527e77388f4716a6564a/eccvabbrv.sty"]
+format = "file"
+sha256 = "1c9aba814d428d8d90bfdfde53e3ad8edc9f1db0e5f12e052f713fd5b38e483f"
+size = 1343
+files = ["eccvabbrv.sty"]

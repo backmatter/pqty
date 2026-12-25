@@ -1,0 +1,12 @@
+version = "2026"
+released = "2026-06-23"
+description = "NeurIPS conference paper style"
+homepage = "https://neurips.cc"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://media.neurips.cc/Conferences/NeurIPS2026/Formatting_Instructions_For_NeurIPS_2026.zip"]
+format = "zip"
+sha256 = "82473931e3ef710fcd3f4a8cd4119b9de32e56825f90f9e5a6d55f2d01b817d9"
+size = 20259
+files = ["neurips_2026.sty"]

@@ -1,0 +1,19 @@
+version = "2026"
+released = "2025-12-08"
+description = "COLM conference paper style"
+homepage = "https://github.com/COLM-org/Template"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/COLM-org/Template/963ddd1d5756b6155a4fc6f2404fb941a9c0ca17/colm2026_conference.sty"]
+format = "file"
+sha256 = "55962ae80c25a50335825c85d23eb5f1cd9015aa8e77f7af32b483b646c7483e"
+size = 7727
+files = ["colm2026_conference.sty"]
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/COLM-org/Template/963ddd1d5756b6155a4fc6f2404fb941a9c0ca17/colm2026_conference.bst"]
+format = "file"
+sha256 = "2d67552db7ed38ccfccb5957b52f95656e25c249724761d3cf5f7922ad1844c5"
+size = 26973
+files = ["colm2026_conference.bst"]

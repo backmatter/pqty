@@ -1,0 +1,13 @@
+version = "1.7.4"
+released = "2025-07-30"
+description = "Two-column curriculum vitae class"
+homepage = "https://github.com/liantze/AltaCV"
+license = "LPPL-1.3c"
+redistributable = true
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/liantze/AltaCV/91373530c55843533a4de12a29d28896f9b14c0d/altacv.cls"]
+format = "file"
+sha256 = "c4f48600f7d43ade460b25beef843715a200221b5f1ab3a30732a5b8d4fe36fe"
+size = 17713
+files = ["altacv.cls"]

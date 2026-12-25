@@ -1,0 +1,6 @@
+# Sources of the pqty registry. See docs/registry-format.md.
+id = "pqty"
+
+[texlive]
+snapshot = "2026-07-26"
+sha256 = "f62de536a6da5ff49d6e56d9fc0f526da21addcdd59d420b4a4b19b8983e18cf"

@@ -1,0 +1,13 @@
+version = "1.6b"
+released = "2016-04-23"
+description = "IEEE Robotics and Automation Society conference class"
+homepage = "https://ras.papercept.net/conferences/support/tex.php"
+license = "Artistic-1.0-Perl"
+redistributable = true
+
+[[artifact]]
+urls = ["https://ras.papercept.net/conferences/support/files/ieeeconf.zip"]
+format = "zip"
+sha256 = "11d1051d5fe3dafd1e25bc7a8b66265cbe65dc135e26440cc6661baeeeb90c76"
+size = 102812
+files = ["ieeeconf.cls"]

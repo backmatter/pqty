@@ -41,19 +41,19 @@ pub(crate) fn verify_corpus(selected: &[String]) -> Result<()> {
     verify_corpus_with(&Harness::new()?, selected)
 }
 
-struct Harness {
-    repo: PathBuf,
+pub(crate) struct Harness {
+    pub(crate) repo: PathBuf,
     binaries: Binaries,
 }
 
 impl Harness {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let repo = repo_root()?;
         let binaries = Binaries::build(&repo)?;
         Ok(Self { repo, binaries })
     }
 
-    fn pqty(&self) -> Command {
+    pub(crate) fn pqty(&self) -> Command {
         Command::new(&self.binaries.pqty)
     }
 
@@ -94,7 +94,7 @@ impl Harness {
         run(&mut command)
     }
 
-    fn environment(&self, lock: &Path, output: &Path) -> Result<()> {
+    pub(crate) fn environment(&self, lock: &Path, output: &Path) -> Result<()> {
         let mut command = self.pqty();
         command
             .arg("--no-config")
@@ -149,7 +149,7 @@ impl Harness {
         Ok(())
     }
 
-    fn adapt_trace(&self, request: &AdaptTrace<'_>) -> Result<()> {
+    pub(crate) fn adapt_trace(&self, request: &AdaptTrace<'_>) -> Result<()> {
         let mut command = self.pqty_fls();
         command
             .arg("--fls")
@@ -171,14 +171,14 @@ impl Harness {
     }
 }
 
-struct AdaptTrace<'a> {
-    fls: &'a Path,
-    environment: &'a Path,
-    project: &'a Path,
-    build: &'a Path,
-    package_roots: &'a [PathBuf],
-    engine_roots: &'a [PathBuf],
-    output: &'a Path,
+pub(crate) struct AdaptTrace<'a> {
+    pub(crate) fls: &'a Path,
+    pub(crate) environment: &'a Path,
+    pub(crate) project: &'a Path,
+    pub(crate) build: &'a Path,
+    pub(crate) package_roots: &'a [PathBuf],
+    pub(crate) engine_roots: &'a [PathBuf],
+    pub(crate) output: &'a Path,
 }
 
 fn verify_common_with(harness: &Harness) -> Result<()> {
@@ -627,7 +627,7 @@ fn lock_has_provider(path: &Path, provider: &str) -> Result<bool> {
         .any(|package| package.provider == provider))
 }
 
-fn recursive_path(path: &Path) -> OsString {
+pub(crate) fn recursive_path(path: &Path) -> OsString {
     let mut value = path.as_os_str().to_owned();
     value.push("//");
     value
@@ -768,8 +768,8 @@ fn corpus_metric(
     })
 }
 
-struct TexLive {
-    dist: PathBuf,
+pub(crate) struct TexLive {
+    pub(crate) dist: PathBuf,
     sysvar: PathBuf,
     sysconfig: PathBuf,
     var: Option<PathBuf>,
@@ -778,7 +778,7 @@ struct TexLive {
 }
 
 impl TexLive {
-    fn discover() -> Result<Self> {
+    pub(crate) fn discover() -> Result<Self> {
         let dist = kpse_directory("TEXMFDIST", true)?
             .ok_or_else(|| message("kpsewhich returned no TEXMFDIST"))?;
         let sysvar = kpse_directory("TEXMFSYSVAR", true)?
@@ -824,7 +824,20 @@ impl TexLive {
         roots
     }
 
-    fn corpus_engine_roots(&self, extra: Option<&Path>) -> Vec<PathBuf> {
+    /// Directories of TeX inputs that ship with the engines and formats.
+    pub(crate) fn engine_tex_roots(&self) -> Vec<PathBuf> {
+        [
+            "tex/generic/unicode-data",
+            "tex/latex/l3backend",
+            "tex/latex/tex-ini-files",
+        ]
+        .into_iter()
+        .map(|path| self.dist.join(path))
+        .filter(|path| path.is_dir())
+        .collect()
+    }
+
+    pub(crate) fn corpus_engine_roots(&self, extra: Option<&Path>) -> Vec<PathBuf> {
         let mut roots = vec![
             self.dist.join("fonts"),
             self.dist.join("tex/generic/unicode-data"),

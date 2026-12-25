@@ -1,0 +1,12 @@
+version = "2025"
+released = "2025-03-06"
+description = "MLSys conference paper style"
+homepage = "https://mlsys.org"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://media.mlsys.org/Conferences/MLSYS2025/mlsys2025style.zip"]
+format = "zip"
+sha256 = "04e77090038f78c985154c71f7a57b7fbb2553ddd3e4e62f431ed420ba3768ef"
+size = 236585
+files = ["mlsys2025style/mlsys2025.sty", "mlsys2025style/mlsys2025.bst"]

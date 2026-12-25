@@ -1,0 +1,12 @@
+version = "2024-06-12"
+released = "2024-06-12"
+description = "Journal of Machine Learning Research paper style"
+homepage = "https://github.com/JmlrOrg/jmlr-style-file"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/JmlrOrg/jmlr-style-file/f413f638b407af76074813f8f88a82a7a5a81e9d/jmlr2e.sty"]
+format = "file"
+sha256 = "a430a875d561235951800e4e21d2631e18ddf0b369646ec276f43ea5080f27c3"
+size = 15712
+files = ["jmlr2e.sty"]

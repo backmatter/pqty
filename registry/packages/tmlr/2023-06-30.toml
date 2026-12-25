@@ -1,0 +1,20 @@
+version = "2023-06-30"
+released = "2023-06-30"
+description = "Transactions on Machine Learning Research paper style"
+homepage = "https://github.com/JmlrOrg/tmlr-style-file"
+license = "Apache-2.0"
+redistributable = true
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/JmlrOrg/tmlr-style-file/7bf90efe3a0debbba703c05c43f3ff7e4d4a2992/tmlr.sty"]
+format = "file"
+sha256 = "816214ff5919aa457b6b443bee52b15d9561421417b7f8a50cc84651519f0002"
+size = 6560
+files = ["tmlr.sty"]
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/JmlrOrg/tmlr-style-file/7bf90efe3a0debbba703c05c43f3ff7e4d4a2992/tmlr.bst"]
+format = "file"
+sha256 = "306fd454cf40771bee01293eeb98d2c1cd5f4e11ed0cd7296b335f354fc45206"
+size = 26969
+files = ["tmlr.bst"]

@@ -1,0 +1,19 @@
+version = "2027"
+released = "2026-11-27"
+description = "CVPR, ICCV and WACV conference paper style"
+homepage = "https://github.com/cvpr-org/author-kit"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/cvpr-org/author-kit/7f4a6a18cf2f4b283560fb92aced3137af65bc9f/cvpr.sty"]
+format = "file"
+sha256 = "f60b3b8be7fc31fc71e275f5f614571eb68ed652c0f8afc383da295dcc1b918f"
+size = 18141
+files = ["cvpr.sty"]
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/cvpr-org/author-kit/7f4a6a18cf2f4b283560fb92aced3137af65bc9f/ieeenat_fullname.bst"]
+format = "file"
+sha256 = "e38e6166bd7b1e6d23a1b79dcdb55c656e4fcdbe91bdf6b50d827e6b5d1aacfc"
+size = 26900
+files = ["ieeenat_fullname.bst"]

@@ -1,0 +1,35 @@
+% !TEX program = pdflatex
+\documentclass[a4paper,12pt,times,numbered,print,index]{PhDThesisPSnPDF}
+\title{A Test Thesis}
+\author{First Author}
+\dept{Example Department}
+\university{Example University}
+\degreetitle{Doctor of Philosophy}
+\degreedate{January 2026}
+\begin{document}
+\frontmatter
+\maketitle
+\tableofcontents
+\mainmatter
+\chapter{A Chapter}
+\section{Introduction}
+A short paragraph with inline math $a^2 + b^2 = c^2$ and a display:
+\begin{equation}
+  \int_0^1 x^2 \, dx = \frac{1}{3}.
+\end{equation}
+\begin{table}[t]
+  \centering
+  \caption{A small table.}
+  \begin{tabular}{lr}
+    \hline
+    Name & Value \\
+    \hline
+    One & 1 \\
+    Two & 2 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+The end.
+\end{document}

@@ -1,0 +1,39 @@
+% !TEX program = pdflatex
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[review]{cvpr}
+\definecolor{cvprblue}{rgb}{0.21,0.49,0.74}
+\usepackage[pagebackref,breaklinks,colorlinks,allcolors=cvprblue]{hyperref}
+\def\paperID{1}
+\def\confName{CVPR}
+\def\confYear{2027}
+\title{A Test Paper}
+\author{First Author \\ Example University}
+\begin{document}
+\maketitle
+\begin{abstract}
+This paper checks that the style builds.
+\end{abstract}
+\section{Introduction}
+A short paragraph with inline math $a^2 + b^2 = c^2$ and a display:
+\begin{equation}
+  \int_0^1 x^2 \, dx = \frac{1}{3}.
+\end{equation}
+Earlier work~\cite{knuth84} covers this.
+\begin{table}[t]
+  \centering
+  \caption{A small table.}
+  \begin{tabular}{lr}
+    \hline
+    Name & Value \\
+    \hline
+    One & 1 \\
+    Two & 2 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+The end.
+\bibliographystyle{ieeenat_fullname}
+\bibliography{references}
+\end{document}
