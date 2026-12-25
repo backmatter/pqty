@@ -20,7 +20,7 @@ const MAX_WORKERS: usize = 4;
 /// Suffix of the output kept from a step that failed.
 const FAILED_LOG: &str = ".failed.log";
 /// Packages an engine preloads into its format beyond what a document names.
-const FORMAT_PROVIDERS: [&str; 4] = ["latex", "l3kernel", "l3backend", "latex-firstaid-dev"];
+const FORMAT_PROVIDERS: [&str; 3] = ["latex", "l3kernel", "latex-firstaid-dev"];
 /// Packages with the fonts and settings an engine uses without being asked.
 const FONT_PROVIDERS: [&str; 3] = ["cm", "amsfonts", "texlive-scripts"];
 /// The map TeX Live puts first: it replaces the base PostScript fonts.

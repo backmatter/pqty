@@ -111,6 +111,9 @@ of its record and the reason if it was withdrawn. The records are in the package
 histories. Those files change and are not signed, so a client uses a record from
 them only if it matches this digest or the one in a lock.
 
+A package that TeX Live no longer has is left out of new snapshots, because its
+files may have moved to another package. Earlier snapshots keep it.
+
 The document without TeX Live packages is otherwise the same. Clients that take
 those packages from a TeX Live database read only this small file.
 
@@ -276,6 +279,28 @@ preload a format that contains the LaTeX kernel, and packages such as `expl3`
 stop with "Mismatched LaTeX support files" when the kernel is from another
 release. A tool that runs the engine should build its formats from the locked
 snapshot in the same way.
+
+### Moving to a newer TeX Live
+
+`registry.toml` names the day whose TeX Live packages the registry offers. Move
+it forward about every two months; the weekly check asks for it after that.
+
+1. Pick a day from the [archive](https://texlive.info/tlnet-archive/) and put it
+   into `snapshot`.
+2. Put the SHA-256 of the uncompressed database into `sha256`:
+
+   ```sh
+   curl --location --user-agent Wget \
+     https://texlive.info/tlnet-archive/YYYY/MM/DD/tlnet/tlpkg/texlive.tlpdb.xz |
+     xz --decompress | sha256sum
+   ```
+
+3. Add new names from <https://ctan.org/json/2.0/packages> to
+   `reserved-names.txt`. Never remove one.
+4. Run `cargo xtask registry` and `cargo xtask registry arxiv`.
+
+The databases of 19 to 24 December 2026 have no descriptions, licenses, or
+versions. `build` refuses such a database; pick another day.
 
 ## Trust
 

@@ -208,6 +208,7 @@ anonchap
 anonymous-acm
 anonymouspro
 ans
+ansiterm
 answers
 ant
 ant-worker-tasks
@@ -3376,6 +3377,7 @@ langnames
 langsci
 langsci-affiliations
 langsci-avm
+langselect
 lapdf
 laps
 lastbib
@@ -3717,6 +3719,8 @@ ltnews
 ltoh
 ltsaskaita
 ltt
+lttalk-theme-tuc-2019
+lttalk-themeengine
 ltx-talk
 ltx2mathml
 ltx2rtf
@@ -4609,7 +4613,11 @@ os2tex
 osa
 oscola
 osda
+osgdoc
 osglecture
+osglistings
+osgmodes
+osgstyler
 osmanian
 oststud
 oswald
@@ -5637,6 +5645,7 @@ semantex
 semantic
 semantic-markup
 semaphor
+semcat
 semesterplanner
 semesterplannerlua
 seminar
@@ -6083,8 +6092,10 @@ tabularx
 tabulary
 tabvar
 tabverb
+tagdirtree
 tagging
 tagpair
+tagpax
 tagpdf
 tagsnip
 talk

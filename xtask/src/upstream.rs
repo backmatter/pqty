@@ -14,6 +14,8 @@ use crate::command::{ScratchDir, capture, read_json, repo_root, require_tools};
 use crate::{Result, message};
 
 const MAX_WORKERS: usize = 6;
+/// How many months ago the TeX Live database may be from.
+const MAX_TEXLIVE_MONTHS: u32 = 2;
 const RAW_GITHUB: &str = "https://raw.githubusercontent.com/";
 
 /// `registry/upstream.json`: what the entries themselves cannot tell.
@@ -34,6 +36,17 @@ struct Page {
     url: String,
     /// Text the page has as soon as the style for that year is out.
     text: String,
+}
+
+/// The fields of `registry.toml` that matter here.
+#[derive(Deserialize)]
+struct Sources {
+    texlive: Texlive,
+}
+
+#[derive(Deserialize)]
+struct Texlive {
+    snapshot: String,
 }
 
 /// The fields of a release description that matter here.
@@ -70,9 +83,9 @@ pub(crate) fn verify() -> Result<()> {
     let root = repo_root()?.join("registry");
     let packages = packages(&root)?;
     let watches: Watches = read_json(&root.join("upstream.json"))?;
-    let year = capture(Command::new("date").args(["--utc", "+%Y"]))?
-        .trim()
-        .parse()?;
+    let today = capture(Command::new("date").args(["-u", "+%Y-%m-%d"]))?;
+    let year = today.chars().take(4).collect::<String>().parse()?;
+    let sources: Sources = toml::from_str(&fs::read_to_string(root.join("registry.toml"))?)?;
     // The first pass only collects the addresses that the second one reads.
     let mut wanted = BTreeSet::new();
     findings(&packages, &watches, year, &mut |url| {
@@ -80,7 +93,13 @@ pub(crate) fn verify() -> Result<()> {
         Answer::Missing
     });
     let answers = fetch_all(&wanted.into_iter().collect::<Vec<_>>())?;
-    let findings = findings(&packages, &watches, year, &mut |url| answers[url].clone());
+    let mut findings = findings(&packages, &watches, year, &mut |url| answers[url].clone());
+    let snapshot = &sources.texlive.snapshot;
+    if months_between(snapshot, &today).is_none_or(|months| months > MAX_TEXLIVE_MONTHS) {
+        findings.push(format!(
+            "registry.toml: the TeX Live packages are from {snapshot}; import a newer day"
+        ));
+    }
     if findings.is_empty() {
         println!(
             "xtask: {} packages are current ({} addresses checked)",
@@ -281,6 +300,15 @@ fn later_years(version: &str, this_year: u16) -> std::ops::RangeInclusive<u16> {
         .and_then(|version| version.parse::<u16>().ok())
         .unwrap_or(u16::MAX - 1);
     year + 1..=this_year + 1
+}
+
+/// Calendar months from one `YYYY-MM-DD` date to a later one.
+fn months_between(from: &str, to: &str) -> Option<u32> {
+    let months = |date: &str| {
+        let mut parts = date.split('-').map(|part| part.parse::<u32>().ok());
+        Some(parts.next()?? * 12 + parts.next()??)
+    };
+    months(to)?.checked_sub(months(from)?)
 }
 
 /// The address of a file pinned to a GitHub commit on the default branch.
@@ -495,6 +523,14 @@ mod tests {
             check(&packages, &watches, &[zip]),
             [format!("demo: {now} no longer mentions demo2026.zip")]
         );
+    }
+
+    #[test]
+    fn the_age_of_the_texlive_packages_is_counted_in_months() {
+        assert_eq!(months_between("2026-12-18", "2026-12-25\n"), Some(0));
+        assert_eq!(months_between("2026-12-18", "2027-03-01\n"), Some(3));
+        assert_eq!(months_between("2027-01-01", "2026-12-25\n"), None);
+        assert_eq!(months_between("latest", "2026-12-25\n"), None);
     }
 
     #[test]
