@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "pqty"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "pqty-fls"
-version = "0.1.9"
+version = "0.1.10"
 dependencies = [
  "clap",
  "serde",
