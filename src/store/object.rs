@@ -195,12 +195,7 @@ pub(super) fn materialize_provider(
     if let Some(record) = &record
         && report.missing == missing
     {
-        let parent = record.parent().expect("record has a parent");
-        fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
-        crate::atomic_write(record, format!("{provider_hex}\n").as_bytes())?;
+        write_materialization_record(record, &provider_hex)?;
     }
     Ok(ProviderMaterialization {
         integrity,
@@ -208,6 +203,21 @@ pub(super) fn materialize_provider(
         files: locked_files,
         expanded_bytes,
     })
+}
+
+/// Not synced, because reuse checks a record against its manifest and objects.
+fn write_materialization_record(record: &Path, provider_hex: &str) -> Result<(), PqtyError> {
+    let parent = record.parent().expect("record has a parent");
+    fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    let mut file = temporary_file(record, "record")?;
+    writeln!(file, "{provider_hex}").map_err(|source| PqtyError::Io {
+        path: file.path().to_owned(),
+        source,
+    })?;
+    crate::publish_verifiable_file(file, record)
 }
 
 /// Where the store records which provider manifest one checksummed container
@@ -228,8 +238,9 @@ fn materialization_record_path(
         .join(format!("{}.txt", hex::encode(key))))
 }
 
-/// The materialization a record points to, when its manifest still matches
-/// its digest and every object it names is in the store.
+/// The materialization a record points to, when its manifest and every object
+/// it names still match their digests. Discovery reads these objects next, and
+/// a power loss may have damaged them, so their presence alone proves nothing.
 fn reuse_materialization(
     store_dir: &Path,
     record: &Path,
@@ -252,15 +263,21 @@ fn reuse_materialization(
     let mut expanded_bytes = 0_u64;
     for file in manifest.files {
         let digest = crate::store::install::stored_file_digest(&file.digest)?;
-        let Ok(metadata) = fs::metadata(store_dir.join(&digest[..2]).join(digest)) else {
+        let object = store_dir.join(&digest[..2]).join(digest);
+        let Ok((actual, size)) =
+            super::stream::digest_file(&object, crate::MAX_ARCHIVE_ENTRY_BYTES)
+        else {
             return Ok(None);
         };
-        expanded_bytes = expanded_bytes.saturating_add(metadata.len());
+        if actual != digest {
+            return Ok(None);
+        }
+        expanded_bytes = expanded_bytes.saturating_add(size);
         files.push(PreparedFile {
             kind: resource_kind(&file.tds_path),
             tds_path: file.tds_path,
             digest: file.digest,
-            size: metadata.len(),
+            size,
         });
     }
     if expanded_bytes > MAX_CONTAINER_EXPANDED_BYTES {
@@ -404,8 +421,21 @@ pub(super) fn write_store_manifest(
 ) -> Result<(), PqtyError> {
     let path = store_manifest_path(store_dir, package_digest);
     let expected = provider_manifest_digest(&manifest.files)?;
+    if hex::encode(expected) != package_digest {
+        return Err(PqtyError::Usage(format!(
+            "conflicting package manifest for content-addressed store: {}",
+            path.display()
+        )));
+    }
     if path.is_file() {
-        return verify_manifest_winner(&path, expected);
+        if verify_manifest_winner(&path, expected).is_ok() {
+            return Ok(());
+        }
+        let evidence = quarantine_store_entry(store_dir, &path, "manifest")?;
+        eprintln!(
+            "pqty: quarantined corrupt store manifest as {}",
+            evidence.display()
+        );
     }
     let parent = path
         .parent()
@@ -418,10 +448,6 @@ pub(super) fn write_store_manifest(
     bytes.push(b'\n');
     let mut file = temporary_file(&path, "manifest")?;
     file.write_all(&bytes).map_err(|source| PqtyError::Io {
-        path: file.path().to_owned(),
-        source,
-    })?;
-    file.as_file().sync_all().map_err(|source| PqtyError::Io {
         path: file.path().to_owned(),
         source,
     })?;
@@ -443,6 +469,11 @@ fn verify_manifest_winner(path: &Path, expected: [u8; 32]) -> Result<(), PqtyErr
     make_read_only(path)
 }
 
+/// Publish an object or manifest named by its digest, unless another writer
+/// already did. These files are not synced: a package can hold thousands of
+/// them, and one disk flush each dominated a first installation. After a power
+/// loss they may be missing, truncated, or zeroed, so every reader must check
+/// the digest and recover the content from its recorded source.
 fn publish_if_absent(temp: tempfile::NamedTempFile, destination: &Path) -> Result<bool, PqtyError> {
     let created = match fs::hard_link(temp.path(), destination) {
         Ok(()) => true,
@@ -459,12 +490,6 @@ fn publish_if_absent(temp: tempfile::NamedTempFile, destination: &Path) -> Resul
     // Windows otherwise also makes the temporary link difficult to delete.
     temp.close()
         .map_err(|source| PqtyError::Io { path, source })?;
-    if created
-        && let Some(parent) = destination.parent()
-        && let Ok(directory) = fs::File::open(parent)
-    {
-        let _ = directory.sync_all();
-    }
     Ok(created)
 }
 
@@ -617,10 +642,6 @@ pub(super) fn store_reader(
     let parent = path.parent().expect("object path has parent");
     fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
         path: parent.to_owned(),
-        source,
-    })?;
-    file.as_file().sync_all().map_err(|source| PqtyError::Io {
-        path: file.path().to_owned(),
         source,
     })?;
     let created = publish_if_absent(file, &path)?;

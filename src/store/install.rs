@@ -57,7 +57,8 @@ pub fn install_locked(
 /// Whether `out_dir` is a tree pqty materialized for exactly this lock: its
 /// ownership marker carries the lock's environment fingerprint and every locked
 /// file is present. Contents are not rehashed, so this suits a caller that owns
-/// the tree, such as a build loop calling install on every rebuild.
+/// the tree, such as a build loop calling install on every rebuild. Trees that
+/// link to store objects never match, because damage to the store reaches them.
 #[must_use]
 pub fn tree_matches_lock(lock: &LockFile, out_dir: &Path) -> bool {
     let Ok(environment) = ResolvedEnvironment::from_lock(lock) else {
@@ -70,6 +71,7 @@ pub fn tree_matches_lock(lock: &LockFile, out_dir: &Path) -> bool {
         return false;
     };
     marker.schema == MATERIALIZED_MARKER_SCHEMA
+        && marker.link_mode.as_deref() == Some(mode_name(LinkMode::Copy))
         && marker.environment_fingerprint == environment.fingerprint
         && lock.closure.iter().all(|entry| {
             entry.files.iter().all(|file| {

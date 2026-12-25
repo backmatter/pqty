@@ -249,10 +249,11 @@ pub fn prepare_package(
         && let Some(manifest) = read_cached(&cached)?
     {
         manifest.validate_against(index)?;
+        // Hosts serve these objects next. Damaged ones are fetched again here
+        // rather than failing every later request.
         if manifest.files.iter().all(|file| {
-            file.digest
-                .strip_prefix("sha256:")
-                .is_some_and(|digest| store.join(&digest[..2]).join(digest).is_file())
+            copy_object(store, &file.digest, &mut std::io::sink(), false)
+                .is_ok_and(|size| size == file.size)
         }) {
             return Ok(manifest);
         }
@@ -505,6 +506,41 @@ mod tests {
         let mut wrong_snapshot = registry(&bytes, "https://other.invalid/snapshot");
         wrong_snapshot.snapshot_override = Some("2026-07-27".into());
         assert!(cached.validate_against(&wrong_snapshot).is_err());
+        crate::tests::make_test_tree_writable(root.path());
+    }
+
+    #[test]
+    fn damaged_objects_and_downloads_are_fetched_again_when_online() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("store");
+        let cache = root.path().join("containers");
+        let bytes = archive();
+        let (url, task) = server(bytes.clone());
+        let index = registry(&bytes, &url);
+        let remote = |base_url: String, offline| PackageByteSource::Remote {
+            base_url,
+            cache_dir: cache.clone(),
+            offline,
+            allow_insecure: true,
+        };
+        let prepared = prepare_package(&index, "demo", &remote(url, false), &store).unwrap();
+        task.join().unwrap();
+        crate::tests::make_test_tree_writable(&store);
+        let digest = prepared.files[0].digest.strip_prefix("sha256:").unwrap();
+        fs::write(store.join(&digest[..2]).join(digest), b"").unwrap();
+        let container = fs::read_dir(&cache).unwrap().next().unwrap().unwrap();
+        fs::write(container.path(), vec![0_u8; bytes.len()]).unwrap();
+        // The prepared record names damaged content, and so does the cache.
+        let offline = remote("http://127.0.0.1:9".into(), true);
+        assert!(prepare_package(&index, "demo", &offline, &store).is_err());
+        let (url, task) = server(bytes.clone());
+        let recovered = prepare_package(&index, "demo", &remote(url, false), &store).unwrap();
+        task.join().unwrap();
+        assert_eq!(recovered.fingerprint, prepared.fingerprint);
+        assert_eq!(fs::read(container.path()).unwrap(), bytes);
+        for file in &recovered.files {
+            copy_package_file(&recovered, &store, &file.tds_path, &mut std::io::sink()).unwrap();
+        }
         crate::tests::make_test_tree_writable(root.path());
     }
 

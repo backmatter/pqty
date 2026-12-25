@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 
 use super::FileVisitor;
 use super::archive::{container_expanded_limit, decompress_xz_file, extract_required_container};
-use super::container::{container_cache_path, copy_container, fetch_verified_container};
+use super::container::{
+    container_cache_path, copy_container, fetch_verified_container, open_cached_container,
+};
 use super::http::RETRY_BACKOFF;
 use crate::{
     Artifact, ArtifactFormat, MAX_ARCHIVE_ENTRY_BYTES, PqtyError, normalize_runfile, progress,
-    publish_file, temporary_file,
+    publish_verifiable_file, temporary_file,
 };
 
 /// How release artifacts are fetched and cached.
@@ -191,22 +193,18 @@ fn open_verified(
     access: &ArtifactAccess<'_>,
 ) -> Result<(PathBuf, fs::File), PqtyError> {
     let path = artifact_cache_path(access.cache_dir, provider, artifact);
-    if !path.is_file() {
-        fs::create_dir_all(access.cache_dir)
-            .map_err(|source| io_error(access.cache_dir, source))?;
-        fetch(provider, artifact, access, &path)?;
-    }
-    let mut file = fs::File::open(&path).map_err(|source| io_error(&path, source))?;
-    copy_container(
-        &mut file,
-        &mut std::io::sink(),
+    let file = open_cached_container(
+        &path,
         provider,
         &artifact.checksum,
         artifact.size,
-        false,
+        access.offline,
+        || {
+            fs::create_dir_all(access.cache_dir)
+                .map_err(|source| io_error(access.cache_dir, source))?;
+            fetch(provider, artifact, access, &path)
+        },
     )?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|source| io_error(&path, source))?;
     Ok((path, file))
 }
 
@@ -312,7 +310,7 @@ fn copy_local(
         artifact.size,
         false,
     )?;
-    publish_file(file, cache_path)
+    publish_verifiable_file(file, cache_path)
 }
 
 /// The path of a `file://` URL, which only a registry read from a local

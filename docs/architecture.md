@@ -111,6 +111,16 @@ Published objects and manifests are immutable. Concurrent identical writers
 accept the same result; conflicting content fails. Corrupt content is
 quarantined before online recovery from the source recorded in the lock.
 
+Objects, manifests, materialization records, and cached downloads are not
+synced to disk: a package can hold thousands of files, and a disk flush for
+each one dominated a first installation. After a power loss, recently written
+ones may be missing, truncated, or zeroed. Their names or records fix their
+digests, and pqty checks those digests before it uses the content, so it
+notices the damage and unpacks or downloads the package again. An offline
+installation may therefore need the network once after a power loss. Locks,
+exported files, and ownership records cannot be recovered this way and are
+synced before they are published.
+
 Remote downloads share a lazily initialized HTTP agent, allowing the library to
 reuse connections across metadata and package fetches. Pool behavior uses the
 library defaults. HTTPS policy, redirect validation, conditional request headers,
@@ -127,8 +137,8 @@ After a remote provider is unpacked, a small record under `store/materialized/`
 maps its source checksum and runfile selection to the published provider
 manifest. A later lock that names the same container reuses that manifest
 without downloading or unpacking the container again, as long as the manifest
-still matches its digest and every object it names is present; otherwise the
-provider is unpacked as before.
+and every object it names still match their digests; otherwise the provider is
+unpacked as before.
 
 Temporary files are owned by `tempfile` in the destination filesystem. This
 handles naming, collisions, and cleanup on ordinary errors or stack unwinding.

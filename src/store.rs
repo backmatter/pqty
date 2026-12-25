@@ -731,6 +731,99 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Leave every file below `root` the way a power loss can leave content that
+    /// was never synced.
+    fn damage_files(root: &Path, damage: &str) {
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                damage_files(&path, damage);
+                continue;
+            }
+            make_test_writable(&path);
+            match damage {
+                "truncated" => fs::write(&path, b"").unwrap(),
+                "zeroed" => {
+                    let length = usize::try_from(fs::metadata(&path).unwrap().len()).unwrap();
+                    fs::write(&path, vec![0_u8; length]).unwrap();
+                }
+                _ => fs::remove_file(&path).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn content_lost_with_the_power_is_unpacked_again_and_never_used() {
+        use crate::{
+            MemorySourceTree, TlpdbIndex, VirtualPath, hydrate_lock, resolve, scan_source,
+        };
+        use sha2::Sha512;
+        use std::fmt::Write as _;
+        let root = temporary_test_root("power-loss");
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let packages = [
+            ("demo", br"\RequirePackage{helper}".as_slice()),
+            ("helper", b"% helper".as_slice()),
+        ];
+        let mut metadata = String::new();
+        for (name, bytes) in packages {
+            let runfile = format!("tex/latex/{name}/{name}.sty");
+            let tar = tar_bytes(&[(&runfile, bytes)]);
+            let mut compressed = Vec::new();
+            lzma_rs::xz_compress(&mut Cursor::new(tar), &mut compressed).unwrap();
+            let checksum = hex::encode(Sha512::digest(&compressed));
+            let cached = crate::store::container::container_cache_path(&cache, name, &checksum);
+            fs::write(cached, &compressed).unwrap();
+            write!(
+                metadata,
+                "name {name}\ncategory Package\nrevision 1\ncontainerchecksum {checksum}\ncontainersize {}\nrunfiles size=1\n RELOC/{runfile}\n\n",
+                compressed.len()
+            )
+            .unwrap();
+        }
+        let mut index =
+            TlpdbIndex::try_parse(&metadata, &root.join("tlpkg/texlive.tlpdb")).unwrap();
+        index.origin = Some("https://example.invalid/tlnet".into());
+        let mut tree = MemorySourceTree::default();
+        tree.insert(VirtualPath::new("main.tex").unwrap(), br"\usepackage{demo}");
+        let mut resolved = scan_source(&tree, VirtualPath::new("main.tex").unwrap()).unwrap();
+        resolve(&mut resolved, &index);
+        let source = PackageByteSource::tlnet("https://example.invalid/tlnet", &cache, true);
+        let store = root.join("store");
+        let hydrate = |lock: &crate::LockFile| {
+            let mut lock = lock.clone();
+            hydrate_lock(&mut lock, &index, &source, &store).unwrap();
+            for (name, bytes) in packages {
+                let mut stored = Vec::new();
+                let path = format!("tex/latex/{name}/{name}.sty");
+                crate::copy_verified_file(&lock, &store, &path, &mut stored).unwrap();
+                assert_eq!(stored, bytes);
+            }
+            serde_json::to_value(&lock).unwrap()
+        };
+        let expected = hydrate(&resolved);
+        assert_eq!(expected["closure"].as_array().unwrap().len(), 2);
+        let locked = serde_json::from_value(expected.clone()).unwrap();
+        // A new lock and one written before the power loss both recover.
+        for lock in [&resolved, &locked] {
+            for damage in ["truncated", "zeroed", "missing"] {
+                damage_files(&store, damage);
+                assert_eq!(hydrate(lock), expected, "{damage}");
+            }
+            // The record and manifests survived, but the objects did not.
+            for entry in fs::read_dir(&store).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() && path.file_name().unwrap().len() == 2 {
+                    damage_files(&path, "zeroed");
+                }
+            }
+            assert_eq!(hydrate(lock), expected);
+        }
+        crate::tests::make_test_tree_writable(&root);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn archive_extraction_retains_only_required_entries() {
         let tar = tar_bytes(&[
