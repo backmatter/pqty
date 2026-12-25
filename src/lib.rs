@@ -130,8 +130,8 @@ pub use source::{
     scan_project_at_with_roots, scan_source,
 };
 pub(crate) use source::{
-    ParsedCommand, canonical_or_original, print_explanation, print_tree, print_why,
-    scan_cli_project, scan_commands, split_names,
+    ParsedCommand, beamer_theme_prefix, canonical_or_original, print_explanation, print_tree,
+    print_why, scan_cli_project, scan_commands, split_names,
 };
 
 mod registry;

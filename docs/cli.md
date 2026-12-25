@@ -389,6 +389,8 @@ one. It recognizes:
 
 - classes from `\documentclass` and `\LoadClass`;
 - packages from `\usepackage` and `\RequirePackage`;
+- Beamer themes from `\usetheme`, `\usecolortheme`, `\usefonttheme`,
+  `\useinnertheme`, and `\useoutertheme`, when the document uses Beamer;
 - source inputs from `\input`, `\include`, `\includeonly`, and
   `\InputIfFileExists`;
 - bibliography resources and styles from `\addbibresource`,

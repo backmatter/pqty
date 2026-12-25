@@ -112,14 +112,8 @@ pub(super) fn extract_required_container(
     lzma_rs::xz_decompress(&mut compressed, &mut output).map_err(|error| {
         PqtyError::Usage(format!("xz decompress container {provider}: {error:?}"))
     })?;
-    output
-        .file
-        .as_file()
-        .sync_all()
-        .map_err(|source| PqtyError::Io {
-            path: output.file.path().to_owned(),
-            source,
-        })?;
+    // The expanded archive is scratch data that never outlives this process, so
+    // it is not flushed to disk.
     output.file.rewind().map_err(|source| PqtyError::Io {
         path: output.file.path().to_owned(),
         source,

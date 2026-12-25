@@ -126,7 +126,7 @@ fn argument_scan_stops_at_blank_line() {
 use std::fs;
 
 use crate::tests::temporary_test_root;
-use crate::{TlpdbIndex, scan_commands};
+use crate::{LockFile, TlpdbIndex, scan_commands, scan_project};
 
 #[test]
 fn short_verbatim_delimiters_skip_examples_and_can_be_deleted() {
@@ -178,4 +178,65 @@ fn short_verbatim_does_not_cross_lines_or_interpret_verbatim_definitions() {
             .collect::<Vec<_>>(),
         ["real", "also-real", "after-newline"]
     );
+}
+
+#[test]
+fn beamer_themes_are_packages_only_in_beamer_documents() {
+    let scan = |name: &str, files: &[(&str, &str)]| {
+        let root = temporary_test_root(name);
+        fs::create_dir_all(&root).unwrap();
+        for (path, contents) in files {
+            fs::write(root.join(path), contents).unwrap();
+        }
+        let lock = scan_project(root.join("main.tex")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        lock
+    };
+    let names = |lock: &LockFile| {
+        lock.packages
+            .iter()
+            .map(|package| package.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let body = "\\usetheme[sectionpage=none]{metropolis}\\usecolortheme{seahorse,rose}";
+
+    // A wrapper class is only known to load Beamer after the theme was read,
+    // and a local theme is project source with dependencies of its own.
+    let lock = scan(
+        "beamer-themes",
+        &[
+            (
+                "main.tex",
+                &format!("\\documentclass{{talk}}{body}\\usetheme{{local}}"),
+            ),
+            ("talk.cls", "\\LoadClass{beamer}"),
+            (
+                "beamerthemelocal.sty",
+                "\\RequirePackage{tikz}\\usefonttheme{serif}",
+            ),
+        ],
+    );
+    assert_eq!(
+        names(&lock),
+        [
+            "beamercolorthemerose",
+            "beamercolorthemeseahorse",
+            "beamerfontthemeserif",
+            "beamerthemelocal",
+            "beamerthememetropolis",
+            "tikz",
+        ]
+    );
+    assert_eq!(lock.packages[4].options, ["sectionpage=none"]);
+    assert_eq!(
+        lock.packages[3].resolved_path.as_deref(),
+        Some("beamerthemelocal.sty")
+    );
+
+    // tikzposter defines an unrelated \usetheme.
+    let lock = scan(
+        "poster-themes",
+        &[("main.tex", &format!("\\documentclass{{tikzposter}}{body}"))],
+    );
+    assert_eq!(names(&lock), [""; 0]);
 }

@@ -11,7 +11,8 @@ use std::path::Path;
 
 use crate::{
     LockFile, LockStage, MAX_CLOSURE_EXPANDED_BYTES, PackageRegistry, ParsedCommand, PqtyError,
-    canonical_or_original, resolved_from, scan_commands, split_names, validate_materialized_lock,
+    beamer_theme_prefix, canonical_or_original, resolved_from, scan_commands, split_names,
+    validate_materialized_lock,
 };
 
 /// Resolve package bytes into the shared store and fill all integrity/file
@@ -202,14 +203,14 @@ fn parse_runtime_requests(text: &str) -> Vec<Vec<String>> {
                     if name.contains(['\\', '#', '{', '}']) {
                         return None;
                     }
+                    // A dot does not make an extension: LaTeX loads
+                    // `\usepackage{tikzfill.image}` as `tikzfill.image.sty`.
                     let mut candidates = vec![name.to_owned()];
-                    if Path::new(name).extension().is_none() {
-                        candidates.extend(
-                            extensions
-                                .iter()
-                                .map(|extension| format!("{name}.{extension}")),
-                        );
-                    }
+                    candidates.extend(
+                        extensions
+                            .iter()
+                            .map(|extension| format!("{name}.{extension}")),
+                    );
                     Some(candidates)
                 })
                 .collect::<Vec<_>>()
@@ -351,7 +352,14 @@ fn runtime_file_requests(command: &ParsedCommand) -> Vec<(String, &'static [&'st
             .first()
             .map(|name| vec![(name.clone(), &[][..])])
             .unwrap_or_default(),
-        _ => Vec::new(),
+        name => beamer_theme_prefix(name).map_or_else(Vec::new, |prefix| {
+            command
+                .required
+                .iter()
+                .flat_map(|value| split_names(value))
+                .map(|theme| (format!("{prefix}{theme}"), &["sty"][..]))
+                .collect()
+        }),
     }
 }
 
