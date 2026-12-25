@@ -225,10 +225,12 @@ fn artifact(format: ArtifactFormat, checksum: String, size: usize) -> Artifact {
 
 fn zip_archive(files: &[(&str, &str)]) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    // Uncompressed, so that the golden digests do not depend on a compressor.
+    // Uncompressed and marked as written on Unix, so that the golden digests
+    // depend neither on a compressor nor on the system that runs the test.
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Stored)
-        .last_modified_time(zip::DateTime::default());
+        .last_modified_time(zip::DateTime::default())
+        .system(zip::System::Unix);
     for (file, text) in files {
         archive.start_file(format!("kit/{file}"), options).unwrap();
         archive.write_all(text.as_bytes()).unwrap();

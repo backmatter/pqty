@@ -60,6 +60,10 @@ pub(crate) struct RegistryClient {
     allow_insecure: bool,
 }
 
+/// Hex digits of a digest that name a cached file or directory. Two complete
+/// digests in one path exceed the 260 characters that Windows allows.
+const CACHE_NAME_LENGTH: usize = 32;
+
 impl RegistryClient {
     pub(crate) fn new(
         location: RegistryLocation,
@@ -76,6 +80,7 @@ impl RegistryClient {
         allow_insecure: bool,
     ) -> Result<Self, PqtyError> {
         let key = hex::encode(Sha256::digest(location.url()?.as_bytes()));
+        let key = &key[..CACHE_NAME_LENGTH];
         Ok(Self {
             location,
             cache: cache.join("registries").join(key),
@@ -302,7 +307,9 @@ impl RegistryClient {
     ) -> Result<RegistrySnapshot, PqtyError> {
         validate_provider_identifier(id, "registry snapshot")?;
         let hex = reference.digest.trim_start_matches("sha256:");
-        let cached = self.cache.join("snapshots").join(format!("{hex}.json"));
+        // The name only finds the document: its full digest is checked below.
+        let name = &hex[..CACHE_NAME_LENGTH.min(hex.len())];
+        let cached = self.cache.join("snapshots").join(format!("{name}.json"));
         let bytes = match super::http::read_file_bounded(&cached, MAX_TLPDB_EXPANDED_BYTES) {
             Ok(bytes) if hex::encode(Sha256::digest(&bytes)) == hex => bytes,
             _ => {
