@@ -454,6 +454,7 @@ fn install_uses_the_locked_files_and_then_the_content_store() {
         fs::read(first_out.join("tex/latex/foo/foo.sty")).unwrap(),
         br"\ProvidesPackage{foo}"
     );
+    assert_only_copied_trees_match_unread(&lock, &root);
     let object_digest = hex::encode(Sha256::digest(br"\ProvidesPackage{foo}"));
     let object_path = install_store.join(&object_digest[..2]).join(&object_digest);
     assert!(fs::metadata(&object_path).unwrap().permissions().readonly());
@@ -524,6 +525,16 @@ fn install_uses_the_locked_files_and_then_the_content_store() {
 
     make_test_tree_writable(&root);
     fs::remove_dir_all(root).unwrap();
+}
+
+fn assert_only_copied_trees_match_unread(lock: &LockFile, root: &Path) {
+    let store = root.join("link-store");
+    for (mode, matches) in [(LinkMode::Copy, true), (LinkMode::Hardlink, false)] {
+        let out = root.join(format!("link-texmf-{matches}"));
+        install_locked(lock, &store, &out, mode).unwrap();
+        // Damage to the store reaches a linked tree, so it must be rehashed.
+        assert_eq!(crate::tree_matches_lock(lock, &out), matches);
+    }
 }
 
 fn assert_copy_reuse_without_cache(install_store: &Path, first_out: &Path, lock: &LockFile) {

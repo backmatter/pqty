@@ -49,15 +49,29 @@ pub(crate) fn temporary_directory(
         })
 }
 
+/// Replace `output` with content whose digest every reader checks, such as a
+/// cached container. A power loss may damage such a file, but a reader then
+/// rejects it and fetches it again, so waiting for the disk buys no safety.
+/// Everything else belongs in [`publish_file`].
+pub(crate) fn publish_verifiable_file(
+    file: tempfile::NamedTempFile,
+    output: &Path,
+) -> Result<(), PqtyError> {
+    file.persist(output).map_err(|error| PqtyError::Io {
+        path: output.to_owned(),
+        source: error.error,
+    })?;
+    Ok(())
+}
+
+/// Replace `output` with content nothing can check or fetch again, such as a
+/// lock or an exported file, after it has reached the disk.
 pub(crate) fn publish_file(file: tempfile::NamedTempFile, output: &Path) -> Result<(), PqtyError> {
     file.as_file().sync_all().map_err(|source| PqtyError::Io {
         path: file.path().to_owned(),
         source,
     })?;
-    file.persist(output).map_err(|error| PqtyError::Io {
-        path: output.to_owned(),
-        source: error.error,
-    })?;
+    publish_verifiable_file(file, output)?;
     // Match artifact publication's existing best-effort directory durability.
     if let Ok(directory) = fs::File::open(usable_parent(output)) {
         let _ = directory.sync_all();

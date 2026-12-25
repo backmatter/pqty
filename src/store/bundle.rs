@@ -212,7 +212,6 @@ pub fn import_bundle(input: &Path, store: &Path) -> Result<LockFile, PqtyError> 
             .open(&target)
             .map_err(|e| io(&target, e))?;
         std::io::copy(&mut entry, &mut file).map_err(|e| io(&target, e))?;
-        file.sync_all().map_err(|e| io(&target, e))?;
         if digest_file(&target)? != digest {
             return Err(invalid("Package bundle content checksum mismatch"));
         }

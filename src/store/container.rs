@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::{
-    DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, progress, publish_file,
+    DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, progress, publish_verifiable_file,
     temporary_file, validate_provider_identifier,
 };
 
@@ -78,12 +78,12 @@ pub(super) fn fetch_container_runfiles(
     }
     let checksum = expected_sha512.expect("validated checksum");
     let size = expected_size.expect("validated size");
-    if !cache_path.is_file() {
-        if offline {
-            return Err(PqtyError::Usage(format!(
-                "offline mode requires cached container content for provider {provider}"
-            )));
-        }
+    if offline && !cache_path.is_file() {
+        return Err(PqtyError::Usage(format!(
+            "offline mode requires cached container content for provider {provider}"
+        )));
+    }
+    let compressed = open_cached_container(&cache_path, provider, checksum, size, offline, || {
         fs::create_dir_all(cache_dir).map_err(|source| PqtyError::Io {
             path: cache_dir.to_owned(),
             source,
@@ -96,27 +96,8 @@ pub(super) fn fetch_container_runfiles(
             compressed_limit,
             allow_insecure,
             &cache_path,
-        )?;
-    }
-    // Verify the open handle before decompression, including cached containers.
-    let mut compressed = fs::File::open(&cache_path).map_err(|source| PqtyError::Io {
-        path: cache_path.clone(),
-        source,
+        )
     })?;
-    copy_container(
-        &mut compressed,
-        &mut std::io::sink(),
-        provider,
-        checksum,
-        size,
-        false,
-    )?;
-    compressed
-        .seek(SeekFrom::Start(0))
-        .map_err(|source| PqtyError::Io {
-            path: cache_path.clone(),
-            source,
-        })?;
     extract_required_container(
         std::io::BufReader::new(compressed),
         &cache_path,
@@ -125,6 +106,45 @@ pub(super) fn fetch_container_runfiles(
         container_expanded_limit(size),
         visitor,
     )
+}
+
+/// Open a cached download whose complete content matches its checksum, calling
+/// `fetch` when it is absent. Cached downloads are not synced, so one that a
+/// power loss damaged is replaced as well, unless the caller is offline.
+pub(super) fn open_cached_container(
+    cache_path: &Path,
+    provider: &str,
+    checksum: &str,
+    size: u64,
+    offline: bool,
+    fetch: impl FnOnce() -> Result<(), PqtyError>,
+) -> Result<fs::File, PqtyError> {
+    // Verify the open handle before decompression, including cached containers.
+    let open = || {
+        let io_error = |source| PqtyError::Io {
+            path: cache_path.to_owned(),
+            source,
+        };
+        let mut file = fs::File::open(cache_path).map_err(io_error)?;
+        copy_container(
+            &mut file,
+            &mut std::io::sink(),
+            provider,
+            checksum,
+            size,
+            false,
+        )?;
+        file.seek(SeekFrom::Start(0)).map_err(io_error)?;
+        Ok(file)
+    };
+    if cache_path.is_file() {
+        let cached = open();
+        if cached.is_ok() || offline {
+            return cached;
+        }
+    }
+    fetch()?;
+    open()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -238,7 +258,7 @@ pub(super) fn fetch_verified_container(
         error,
         retryable: reader.retryable,
     })?;
-    publish_file(file, cache_path)?;
+    publish_verifiable_file(file, cache_path)?;
     progress::download_complete(
         progress::DownloadCategory::Packages,
         provider,

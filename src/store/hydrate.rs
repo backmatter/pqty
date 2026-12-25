@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
+use sha2::{Digest as _, Sha256};
+
 use crate::{
     LockFile, LockStage, MAX_CLOSURE_EXPANDED_BYTES, PackageRegistry, ParsedCommand, PqtyError,
     beamer_theme_prefix, canonical_or_original, font_provider, resolved_from, scan_commands,
@@ -43,6 +45,7 @@ pub fn hydrate_lock(
     let mut report = MaterializeReport::new(store_dir.clone(), None);
     let mut expanded_bytes = 0_u64;
     let mut discovery = RuntimeFileIndex::default();
+    let mut repaired = BTreeSet::new();
 
     loop {
         validate_closure_resource_limits(lock, index)?;
@@ -102,7 +105,20 @@ pub fn hydrate_lock(
                 })
                 .collect();
         }
-        let discovered = discovery.discover(lock, index, &store_dir)?;
+        let discovered = match discovery.discover(lock, index, &store_dir) {
+            Ok(discovered) => discovered,
+            // A locked provider's content did not survive, for example after a
+            // power loss. Fetch it again, once, before looking further.
+            Err(DiscoveryError::Damaged { provider, reason }) => {
+                if !repaired.insert(provider.clone()) {
+                    return Err(reason);
+                }
+                repair_locked_provider(lock, &provider, index, source, &store_dir, &mut report)?;
+                discovery = RuntimeFileIndex::default();
+                continue;
+            }
+            Err(DiscoveryError::Failed(error)) => return Err(error),
+        };
         if add_runtime_providers(lock, index, discovered) == 0 {
             break;
         }
@@ -138,6 +154,37 @@ fn is_community(index: &impl PackageRegistry, provider: &str) -> bool {
         .is_some_and(|release| release.origin == crate::ReleaseOrigin::Community)
 }
 
+/// Unpack a provider the lock already pins into the store again.
+fn repair_locked_provider(
+    lock: &LockFile,
+    provider: &str,
+    index: &impl PackageRegistry,
+    source: &PackageByteSource,
+    store_dir: &Path,
+    report: &mut MaterializeReport,
+) -> Result<(), PqtyError> {
+    let entry = lock
+        .closure
+        .iter()
+        .find(|entry| entry.provider == provider)
+        .ok_or_else(|| PqtyError::Usage(format!("provider {provider} is not locked")))?;
+    let materialized = materialize_provider(
+        index,
+        provider,
+        entry.source.container_checksum.as_deref(),
+        entry.source.container_size,
+        source,
+        store_dir,
+        report,
+    )?;
+    if entry.integrity.as_ref() != Some(&materialized.integrity) {
+        return Err(PqtyError::Usage(format!(
+            "package checksum mismatch for {provider}"
+        )));
+    }
+    Ok(())
+}
+
 /// TeX searches a tree by basename, so a community package and another provider
 /// shipping the same source filename would leave the winner to directory order.
 /// TeX Live's own duplicates keep the behaviour they have there.
@@ -171,6 +218,21 @@ fn reject_shadowed_files(lock: &LockFile, index: &impl PackageRegistry) -> Resul
     Ok(())
 }
 
+enum DiscoveryError {
+    /// The store content of a locked provider is missing or corrupt.
+    Damaged {
+        provider: String,
+        reason: PqtyError,
+    },
+    Failed(PqtyError),
+}
+
+impl From<PqtyError> for DiscoveryError {
+    fn from(error: PqtyError) -> Self {
+        Self::Failed(error)
+    }
+}
+
 // A hydration operation only grows its immutable provider set. Keep verified
 // manifest indexes and compact parsed requests for that operation, never source
 // text, a process-wide cache, or a time-based cache policy.
@@ -199,23 +261,28 @@ impl RuntimeFileIndex {
         lock: &LockFile,
         index: &impl PackageRegistry,
         store: &Path,
-    ) -> Result<BTreeMap<String, RuntimeProviderDiscovery>, PqtyError> {
+    ) -> Result<BTreeMap<String, RuntimeProviderDiscovery>, DiscoveryError> {
         self.extend(lock, store)?;
         let queue = initial_runtime_queue(lock, self);
         discover_from_runtime_queue(index, store, self, queue)
     }
 
-    fn extend(&mut self, lock: &LockFile, store: &Path) -> Result<(), PqtyError> {
+    fn extend(&mut self, lock: &LockFile, store: &Path) -> Result<(), DiscoveryError> {
         for entry in &lock.closure {
             if let Some(identity) = self.closure.get(&entry.provider) {
                 if entry.integrity.as_ref() != Some(identity) {
                     return Err(PqtyError::Usage(
                         "provider identity changed within hydration".into(),
-                    ));
+                    )
+                    .into());
                 }
                 continue;
             }
-            let manifest = load_store_manifest(store, entry)?;
+            let manifest =
+                load_store_manifest(store, entry).map_err(|reason| DiscoveryError::Damaged {
+                    provider: entry.provider.clone(),
+                    reason,
+                })?;
             for file in manifest.files {
                 if let Some(name) = Path::new(&file.tds_path)
                     .file_name()
@@ -249,6 +316,13 @@ impl RuntimeFileIndex {
             let digest_hex = stored_file_digest(digest)?;
             let path = store.join(&digest_hex[..2]).join(digest_hex);
             let bytes = super::http::read_file_bounded(&path, crate::MAX_ARCHIVE_ENTRY_BYTES)?;
+            // Requests read from damaged bytes would lock the wrong packages.
+            if hex::encode(Sha256::digest(&bytes)) != digest_hex {
+                return Err(PqtyError::Usage(format!(
+                    "corrupt content-addressed store object {}",
+                    path.display()
+                )));
+            }
             // Cache only normalized, deduplicated request candidates; source
             // bytes and parser structures are released before processing more files.
             let requests = parse_runtime_requests(&String::from_utf8_lossy(&bytes));
@@ -356,7 +430,7 @@ fn discover_from_runtime_queue(
     store_dir: &Path,
     files: &mut RuntimeFileIndex,
     mut queue: VecDeque<String>,
-) -> Result<BTreeMap<String, RuntimeProviderDiscovery>, PqtyError> {
+) -> Result<BTreeMap<String, RuntimeProviderDiscovery>, DiscoveryError> {
     let mut visited = BTreeSet::new();
     let mut discovered: BTreeMap<String, RuntimeProviderDiscovery> = BTreeMap::new();
     while let Some(path) = queue.pop_front() {
@@ -371,7 +445,12 @@ fn discover_from_runtime_queue(
         }
         // Re-evaluate requests against the current file index on every round;
         // only reading and parsing immutable bytes is cached.
-        files.parsed_requests(&digest, store_dir)?;
+        files
+            .parsed_requests(&digest, store_dir)
+            .map_err(|reason| DiscoveryError::Damaged {
+                provider: owner.clone(),
+                reason,
+            })?;
         let requests = &files.requests[&digest];
         for candidates in &requests.files {
             let mut found_locked = false;
