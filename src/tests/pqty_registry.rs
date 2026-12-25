@@ -521,6 +521,46 @@ fn publishing_appends_and_never_changes_what_was_published() {
 }
 
 #[test]
+fn an_older_version_added_or_corrected_late_does_not_become_the_default() {
+    let fixture = Fixture::new("registry-late");
+    fixture.publish(SNAPSHOT).unwrap();
+    fixture.community(
+        "venue",
+        "2024",
+        "released = \"2024-05-01\"\n",
+        &[("venue_2024.sty", "% late\n")],
+    );
+    let path = fixture.root.join("source/packages/venue/2025.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    fixture.community(
+        "venue",
+        "2025",
+        "released = \"2025-05-01\"\n",
+        &[("venue_2025.sty", "% corrected\n")],
+    );
+    let corrected = fs::read_to_string(&path).unwrap();
+    fs::write(&path, original).unwrap();
+    fs::write(
+        path.with_file_name("2025-2.toml"),
+        format!("revision = 2\n{corrected}"),
+    )
+    .unwrap();
+    fixture.publish("2026-07-27").unwrap();
+    check(&fixture.output()).unwrap();
+
+    let client = fixture.client();
+    let document = client.open(None).unwrap();
+    let selected = |request| {
+        let request = PackageRequest::parse(request).unwrap();
+        client.release(&document, &request).unwrap().label()
+    };
+    assert_eq!(selected("venue"), "2026#2");
+    assert_eq!(selected("venue@2024"), "2024#3");
+    assert_eq!(selected("venue@2025"), "2025#4");
+    assert_eq!(document.suppliers("venue_2024.sty"), ["venue@2024"]);
+}
+
+#[test]
 fn an_interrupted_build_can_be_repeated() {
     let fixture = Fixture::new("registry-interrupted");
     let packages = fixture.output().join("packages");
@@ -710,7 +750,12 @@ fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
         original.replace("The venue style", "Another venue style"),
     )
     .unwrap();
-    let error = message(online.load_locked(None, &lock.registries[0], &lock.selections));
+    // The genuine record is cached, so its host is not asked again.
+    online
+        .load_locked(None, &lock.registries[0], &lock.selections)
+        .unwrap();
+    let fresh = client(&url, &fixture.root.join("unaware"), false).unwrap();
+    let error = message(fresh.load_locked(None, &lock.registries[0], &lock.selections));
     assert!(
         error.contains("changed the published release venue@2025"),
         "{error}"

@@ -137,7 +137,9 @@ outside the releases because a release record never changes.
 | `integrity` | SHA-256 over the sorted path and content manifest, when the registry has unpacked the artifacts. |
 
 LaTeX authors write versions such as `2.17z`, `v3b`, or a date. pqty never
-compares them: the newest release is the one published last.
+compares them: a snapshot names the current release of each package. That is the
+version its author released last, even when an older one is added or corrected
+later.
 
 The **release digest** is the SHA-256 of the record as compact JSON with
 sorted object keys, including unknown fields. Locks record it, so a changed
@@ -207,6 +209,7 @@ reserved-names.txt                  names in use on CTAN
 packages/<name>/<version>.toml      one reviewed community release
 papers/<paper>/                     test papers
 arxiv.json                          published papers to build as a check
+upstream.json                       author pages to watch for new versions
 ```
 
 A release description looks like this:
@@ -226,7 +229,8 @@ size = 188273
 files = ["Styles/neurips_2025.sty"]
 ```
 
-`released` orders the versions of a package when they are first published.
+`released` is the date of the author's release. The latest one that is not
+withdrawn is the current release.
 Files go to the conventional directory for their type. Use
 `{ from = "member", to = "tds/path" }` for another one. Optional keys are
 `dependencies`, `actions`, `replaces`, `redistributable`, `withdrawn` with a
@@ -259,6 +263,13 @@ It writes the results to `compat/<snapshot>.json`, which `pqty info` shows.
 `arxiv.json`, after removing the style files their authors bundled. Every
 release needs a paper that selects it. `--changed-since <REF>` builds only the
 papers of changed entries, which is what pull requests run.
+
+`cargo xtask registry upstream` compares the entries with what their authors
+publish today. It downloads every listed file again, reads the same files from
+the default branch of a GitHub repository, tries the address of the next year,
+and looks for the next year on the pages in `upstream.json`. It fails and lists
+the differences, but changes nothing. The
+[weekly run](../.github/workflows/registry.yml) includes it.
 
 The LaTeX formats for these tests are built from the snapshot as well. Engines
 preload a format that contains the LaTeX kernel, and packages such as `expl3`

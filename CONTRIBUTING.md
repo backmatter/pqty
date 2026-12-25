@@ -73,6 +73,8 @@ for a focused run. It needs
 pdfLaTeX, XeLaTeX, LuaLaTeX, and BibTeX, and downloads packages on first use.
 `cargo xtask registry arxiv` also builds the published papers listed in
 `registry/arxiv.json`; it downloads their sources into `target/`.
+`cargo xtask registry upstream` lists entries whose authors have published
+something newer, or whose downloads changed or disappeared.
 
 ## Releasing to texe
 

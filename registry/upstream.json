@@ -1,0 +1,20 @@
+{
+  "pages": [
+    {
+      "package": "icml",
+      "url": "https://icml.cc/Conferences/{year}/AuthorInstructions",
+      "text": "icml{year}.zip"
+    },
+    {
+      "package": "neurips",
+      "url": "https://neurips.cc/Conferences/{year}/CallForPapers",
+      "text": "media.neurips.cc/Conferences/NeurIPS{year}/"
+    },
+    {
+      "package": "usenix-conference",
+      "url": "https://www.usenix.org/conferences/author-resources/paper-templates",
+      "text": "usenix2019_v3.sty"
+    }
+  ],
+  "known": {}
+}

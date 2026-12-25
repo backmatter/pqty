@@ -114,7 +114,17 @@ fn changed_papers(repo: &Path, since: &str, papers: &[Paper]) -> Result<Vec<Stri
         "--",
         "registry",
     ]);
-    let changed = capture(&mut command)?;
+    let mut changed = capture(&mut command)?;
+    // An entry somebody is still writing is not in Git yet.
+    let mut command = Command::new("git");
+    command.current_dir(repo).args([
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "registry",
+    ]);
+    changed.push_str(&capture(&mut command)?);
     let mut selected = Vec::new();
     for path in changed.lines() {
         let parts = path.split('/').collect::<Vec<_>>();

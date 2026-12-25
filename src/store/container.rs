@@ -237,7 +237,7 @@ pub(super) fn fetch_verified_container(
         .is_some_and(|length| length > compressed_limit)
     {
         return Err(PqtyError::Usage(format!(
-            "container {provider} response exceeds limit {compressed_limit}"
+            "the host offers a larger file for {provider} than the recorded {compressed_limit} bytes"
         ))
         .into());
     }
@@ -257,6 +257,7 @@ pub(super) fn fetch_verified_container(
     .map_err(|error| FetchFailure {
         error,
         retryable: reader.retryable,
+        answered: true,
     })?;
     publish_verifiable_file(file, cache_path)?;
     progress::download_complete(

@@ -1,0 +1,57 @@
+% !TEX program = pdflatex
+\documentclass{article}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+\usepackage[accepted]{icml2027}
+\icmltitlerunning{A Test Paper}
+\begin{document}
+\twocolumn[
+\icmltitle{A Test Paper}
+\icmlsetsymbol{equal}{*}
+\begin{icmlauthorlist}
+\icmlauthor{First Author}{equal,uni}
+\icmlauthor{Second Author}{equal,uni}
+\end{icmlauthorlist}
+\icmlaffiliation{uni}{Example University, Example City, Example Country}
+\icmlcorrespondingauthor{First Author}{first@example.org}
+\icmlkeywords{Testing}
+\vskip 0.3in
+]
+\printAffiliationsAndNotice{\icmlEqualContribution}
+\begin{abstract}
+This paper checks that the style builds.
+\end{abstract}
+\begin{algorithm}[t]
+  \caption{A short algorithm}
+  \begin{algorithmic}
+    \STATE $x \leftarrow 1$
+  \end{algorithmic}
+\end{algorithm}
+\section{Introduction}
+A short paragraph with inline math $a^2 + b^2 = c^2$ and a display:
+\begin{equation}
+  \int_0^1 x^2 \, dx = \frac{1}{3}.
+\end{equation}
+Earlier work~\cite{knuth84} covers this.
+\begin{table}[t]
+  \centering
+  \caption{A small table.}
+  \begin{tabular}{lr}
+    \hline
+    Name & Value \\
+    \hline
+    One & 1 \\
+    Two & 2 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+The end.
+\bibliography{references}
+\bibliographystyle{icml2027}
+\end{document}
