@@ -58,6 +58,18 @@ uses a locally discoverable `texlive.tlpdb` by default. Set
 CI pins the snapshot used for the release acceptance suite. State any checks
 you could not run in the pull request.
 
+After changing `registry/` or registry code, also run:
+
+```sh
+cargo xtask registry
+```
+
+It builds the registry into `target/registry` and typesets every paper in
+`registry/papers/` from it. Pass paper names for a focused run. It needs
+pdfLaTeX, XeLaTeX, LuaLaTeX, and BibTeX, and downloads packages on first use.
+`cargo xtask registry arxiv` also builds the published papers listed in
+`registry/arxiv.json`; it downloads their sources into `target/`.
+
 ## Releasing to texe
 
 texe pins an exact pqty revision. After a pqty release, bump that pin in texe

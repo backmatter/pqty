@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::registry::model::{IndexPackage, PackageRegistry};
+use crate::registry::snapshot::{RegistrySnapshot, Release, ReleaseOrigin};
 use crate::{
     MAX_CLOSURE_RUNFILES, MAX_CONTAINER_COMPRESSED_BYTES, MAX_PROVIDER_RUNFILES,
     MAX_TLPDB_EXPANDED_BYTES, MAX_TLPDB_LINE_BYTES, MAX_TLPDB_PACKAGES, MetadataCachePolicy,
-    PqtyError, Registry, RegistryKind, fetch_tlpdb, invalid_artifact_text, normalize_runfile,
-    read_bounded, tlnet_base_from_tlpdb_url, validate_provider_identifier, validate_tds_path,
+    PqtyError, Registry, RegistryKind, Selection, fetch_tlpdb, invalid_artifact_text,
+    normalize_runfile, read_bounded, tlnet_base_from_tlpdb_url, validate_provider_identifier,
+    validate_tds_path,
 };
 
 /// Validated, queryable index of TeX Live `texlive.tlpdb` metadata.
@@ -36,6 +38,19 @@ pub struct TlpdbIndex {
     metadata_digest: String,
     /// tlnet base URL when loaded remotely (for the registry record + fetches).
     pub(crate) origin: Option<String>,
+    /// Set when this index projects a pqty registry snapshot.
+    pub(crate) pinned: Option<PinnedRegistry>,
+}
+
+/// The pqty registry snapshot behind an index, and how to fetch its artifacts.
+pub(crate) struct PinnedRegistry {
+    pub(crate) record: Registry,
+    pub(crate) offline: bool,
+    pub(crate) allow_insecure: bool,
+    pub(crate) releases: BTreeMap<String, Release>,
+    pub(crate) selections: Vec<Selection>,
+    /// Basename to the package requests that would supply it.
+    suggestions: BTreeMap<String, Vec<String>>,
 }
 
 // Scan each directory once, including absent directories. This cache lives
@@ -542,7 +557,95 @@ impl TlpdbIndex {
             snapshot_override: None,
             metadata_digest,
             origin: None,
+            pinned: None,
         })
+    }
+
+    /// Project a pqty registry snapshot into an index.
+    ///
+    /// Packages imported from TeX Live are always available. Community
+    /// packages take part in filename lookup only when the project selected
+    /// them, directly or as a dependency of a selected package; everything else
+    /// is kept as a suggestion. A selected package owns its filenames even when
+    /// the distribution ships the same name.
+    pub(crate) fn from_snapshot(
+        snapshot: RegistrySnapshot,
+        record: Registry,
+        selected: Vec<(Selection, Release)>,
+        offline: bool,
+        allow_insecure: bool,
+    ) -> Result<Self, PqtyError> {
+        let mut releases = snapshot.packages;
+        let mut suggestions = snapshot.superseded;
+        let mut selections = Vec::with_capacity(selected.len());
+        for (selection, release) in selected {
+            releases.insert(selection.package.clone(), release);
+            selections.push(selection);
+        }
+        selections.sort();
+        let chosen = selections
+            .iter()
+            .map(|selection| selection.package.clone())
+            .collect::<BTreeSet<_>>();
+        let admitted = admitted_community_packages(&chosen, &releases)?;
+
+        let mut packages = BTreeMap::new();
+        let mut by_file = BTreeMap::<String, Vec<String>>::new();
+        let mut by_path = BTreeMap::<String, Vec<String>>::new();
+        for (name, release) in &releases {
+            packages.insert(name.clone(), index_package(release)?);
+            let available = release.origin == ReleaseOrigin::Texlive || admitted.contains(name);
+            for path in &release.files {
+                let file = path.rsplit('/').next().unwrap_or(path).to_string();
+                if available {
+                    by_file.entry(file).or_default().push(name.clone());
+                    by_path.entry(path.clone()).or_default().push(name.clone());
+                } else {
+                    suggestions.entry(file).or_default().push(name.clone());
+                }
+            }
+        }
+        normalize_provider_indexes(&packages, &mut by_file, &mut by_path);
+        for owners in by_file.values_mut().chain(by_path.values_mut()) {
+            // Prefer the project's explicit choice, then the distribution.
+            if owners.iter().any(|owner| chosen.contains(owner)) {
+                owners.retain(|owner| chosen.contains(owner));
+            } else if owners.iter().any(|owner| !admitted.contains(owner)) {
+                owners.retain(|owner| !admitted.contains(owner));
+            }
+        }
+        for requests in suggestions.values_mut() {
+            requests.sort();
+            requests.dedup();
+        }
+        Ok(Self {
+            packages,
+            by_file,
+            by_path,
+            texmf_root: None,
+            release: None,
+            snapshot_override: None,
+            metadata_digest: record.metadata_digest.clone().unwrap_or_default(),
+            origin: None,
+            pinned: Some(PinnedRegistry {
+                record,
+                offline,
+                allow_insecure,
+                releases,
+                selections,
+                suggestions,
+            }),
+        })
+    }
+
+    /// Registry packages that ship `file` but were not selected by the project,
+    /// as `name` or `name@version` requests. Empty when the file is available.
+    pub(crate) fn suggestions(&self, file: &str) -> &[String] {
+        self.pinned
+            .as_ref()
+            .filter(|_| !self.by_file.contains_key(file))
+            .and_then(|pinned| pinned.suggestions.get(file))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Providers that ship a file by its exact basename.
@@ -743,7 +846,20 @@ impl PackageRegistry for TlpdbIndex {
         self.packages.get(provider)
     }
 
+    fn release(&self, provider: &str) -> Option<&Release> {
+        self.pinned.as_ref()?.releases.get(provider)
+    }
+
+    fn selections(&self) -> &[Selection] {
+        self.pinned
+            .as_ref()
+            .map_or(&[], |pinned| pinned.selections.as_slice())
+    }
+
     fn registry(&self) -> Registry {
+        if let Some(pinned) = &self.pinned {
+            return pinned.record.clone();
+        }
         match &self.origin {
             Some(base) => Registry {
                 id: "tlnet".to_string(),
@@ -770,6 +886,53 @@ impl PackageRegistry for TlpdbIndex {
             },
         }
     }
+}
+
+/// Selected community packages and the community packages they depend on.
+fn admitted_community_packages(
+    chosen: &BTreeSet<String>,
+    releases: &BTreeMap<String, Release>,
+) -> Result<BTreeSet<String>, PqtyError> {
+    let mut admitted = BTreeSet::new();
+    let mut queue = chosen.iter().cloned().collect::<Vec<_>>();
+    while let Some(name) = queue.pop() {
+        let release = releases.get(&name).ok_or_else(|| {
+            PqtyError::Usage(format!("package {name} is absent from the registry"))
+        })?;
+        if release.origin == ReleaseOrigin::Community && admitted.insert(name) {
+            queue.extend(release.dependencies.iter().cloned());
+        }
+    }
+    Ok(admitted)
+}
+
+fn index_package(release: &Release) -> Result<IndexPackage, PqtyError> {
+    let mut package = IndexPackage {
+        version: release.label(),
+        category: release.category.clone(),
+        depends: release.dependencies.clone(),
+        font_maps: Vec::new(),
+        font_map_declarations: Vec::new(),
+        hyphenation: Vec::new(),
+        // The prefix marks a TEXMF file regardless of its first directory.
+        runfiles: release
+            .files
+            .iter()
+            .map(|file| format!("texmf-dist/{file}"))
+            .collect(),
+        container_checksum: None,
+        container_size: None,
+    };
+    for action in &release.actions {
+        package
+            .font_map_declarations
+            .extend(super::font_map::parse_font_map(action)?);
+        package
+            .hyphenation
+            .extend(super::language::parse_add_hyphen(action)?);
+        package.font_maps.extend(parse_font_map_action(action));
+    }
+    Ok(package)
 }
 
 fn parse_font_map_action(action: &str) -> Option<String> {

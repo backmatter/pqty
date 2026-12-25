@@ -1,0 +1,19 @@
+version = "2026"
+released = "2025-06-25"
+description = "ICLR conference paper style"
+homepage = "https://github.com/ICLR/Master-Template"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/ICLR/Master-Template/46ed6f4c6cef5b175dde23639e77d44c3463b230/iclr2026/iclr2026_conference.sty"]
+format = "file"
+sha256 = "a4852f68e080d6c5245057ca2039100b409e31727898aa93c03d78ddb84374a3"
+size = 9025
+files = ["iclr2026/iclr2026_conference.sty"]
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/ICLR/Master-Template/46ed6f4c6cef5b175dde23639e77d44c3463b230/iclr2026/iclr2026_conference.bst"]
+format = "file"
+sha256 = "2d67552db7ed38ccfccb5957b52f95656e25c249724761d3cf5f7922ad1844c5"
+size = 26973
+files = ["iclr2026/iclr2026_conference.bst"]

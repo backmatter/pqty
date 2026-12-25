@@ -3,6 +3,8 @@ use clap::Parser;
 mod args;
 mod command;
 mod config;
+mod index;
+mod project;
 pub(crate) mod protocol;
 
 use args::Cli;

@@ -1,0 +1,640 @@
+//! Build the registry and every test paper from it, then publish the results.
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use pqty::LockFile;
+use serde::Deserialize;
+
+use crate::command::{ScratchDir, capture, read_json, require_tools, search_path, write_json};
+use crate::tex::{AdaptTrace, Harness, TexLive, recursive_path};
+use crate::{Result, message};
+
+const COMPATIBILITY_SCHEMA: &str = "pqty.registry-compat/v1";
+/// Each paper runs one TeX engine at a time.
+const MAX_WORKERS: usize = 4;
+/// Suffix of the output kept from a step that failed.
+const FAILED_LOG: &str = ".failed.log";
+/// Packages an engine preloads into its format beyond what a document names.
+const FORMAT_PROVIDERS: [&str; 4] = ["latex", "l3kernel", "l3backend", "latex-firstaid-dev"];
+/// Format name, engine binary, and the arguments `fmtutil` builds it with.
+const FORMATS: [(&str, &str, &[&str]); 3] = [
+    (
+        "pdflatex",
+        "pdftex",
+        &["-translate-file=cp227.tcx", "*pdflatex.ini"],
+    ),
+    ("xelatex", "xetex", &["-etex", "xelatex.ini"]),
+    ("lualatex", "luahbtex", &["lualatex.ini"]),
+];
+
+/// Build the test papers in `registry/papers`, or the selected ones, from
+/// nothing but the registry. A complete run records the results.
+pub(crate) fn verify(selected: &[String]) -> Result<()> {
+    let harness = Harness::new()?;
+    let papers = papers(&harness.repo.join("registry/papers"), selected)?;
+    build_papers(&harness, &papers, selected.is_empty())
+}
+
+/// Build published papers from arXiv without the style files their authors
+/// bundled. Their sources are only cached below `target/`.
+pub(crate) fn verify_arxiv(selected: &[String]) -> Result<()> {
+    require_tools(&["curl", "tar"])?;
+    let harness = Harness::new()?;
+    let listed: Vec<ArxivPaper> = read_json(&harness.repo.join("registry/arxiv.json"))?;
+    let papers = listed
+        .iter()
+        .filter(|paper| selected.is_empty() || selected.contains(&paper.id))
+        .map(|paper| paper.prepare(&harness.repo.join("target/arxiv")))
+        .collect::<Result<Vec<_>>>()?;
+    build_papers(&harness, &papers, false)
+}
+
+fn build_papers(harness: &Harness, papers: &[Paper], record: bool) -> Result<()> {
+    require_tools(&["pdflatex", "xelatex", "lualatex", "bibtex", "kpsewhich"])?;
+    require_tools(&FORMATS.map(|(_, engine, _)| engine))?;
+    let source = harness.repo.join("registry");
+    let output = harness.repo.join("target/registry");
+    let snapshot = base_snapshot(&source)?;
+
+    // Always publish from scratch: this directory is only a test result, and
+    // an existing snapshot could not be changed.
+    if output.exists() {
+        fs::remove_dir_all(&output)?;
+    }
+    println!("xtask: publishing registry snapshot {snapshot}");
+    crate::command::run(
+        harness
+            .pqty()
+            .args(["--no-config", "--snapshot", &snapshot, "registry", "build"])
+            .arg("--source")
+            .arg(&source)
+            .arg("--output")
+            .arg(&output),
+    )?;
+    crate::command::run(
+        harness
+            .pqty()
+            .args(["--no-config", "registry", "check"])
+            .arg(&output),
+    )?;
+
+    let texlive = TexLive::discover()?;
+    let scratch = ScratchDir::new("registry")?;
+    let runner = Runner {
+        harness,
+        registry: &output,
+        texlive: &texlive,
+        work: scratch.path(),
+        formats: scratch.path().join("formats"),
+    };
+    println!("xtask: building LaTeX formats from the registry");
+    runner.build_formats()?;
+    let results = runner.build_all(papers);
+    let failed = results.iter().filter(|result| !result.passed()).count();
+    if record {
+        let mut version = Command::new("pdflatex");
+        version.arg("--version");
+        let engines = capture(&mut version)?;
+        let compatibility = serde_json::json!({
+            "schema": COMPATIBILITY_SCHEMA,
+            "snapshot": snapshot,
+            "engines": engines.lines().next().unwrap_or_default(),
+            "results": results.iter().map(PaperResult::json).collect::<Vec<_>>(),
+        });
+        let path = output.join("compat").join(format!("{snapshot}.json"));
+        fs::create_dir_all(output.join("compat"))?;
+        write_json(&path, &compatibility)?;
+        println!("xtask: wrote {}", path.display());
+    }
+    println!(
+        "xtask: {} of {} papers built from the registry",
+        results.len() - failed,
+        results.len()
+    );
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(message(format!("{failed} paper(s) failed")))
+    }
+}
+
+/// The TeX Live date the registry sources pin, which names the snapshot.
+fn base_snapshot(source: &Path) -> Result<String> {
+    let text = fs::read_to_string(source.join("registry.toml"))?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("snapshot = "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .ok_or_else(|| message("registry.toml names no TeX Live snapshot"))
+}
+
+/// A LaTeX project with a `pqty.toml` that selects its packages.
+struct Paper {
+    name: String,
+    project: PathBuf,
+    main: String,
+}
+
+fn papers(root: &Path, selected: &[String]) -> Result<Vec<Paper>> {
+    let mut papers = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        papers.push(Paper {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            project: entry.path(),
+            main: "main.tex".to_string(),
+        });
+    }
+    papers.sort_by(|left, right| left.name.cmp(&right.name));
+    if let Some(unknown) = selected
+        .iter()
+        .find(|name| papers.iter().all(|paper| paper.name != **name))
+    {
+        return Err(message(format!("unknown registry paper {unknown}")));
+    }
+    papers.retain(|paper| selected.is_empty() || selected.contains(&paper.name));
+    Ok(papers)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArxivPaper {
+    /// Identifier with its version, whose source does not change.
+    id: String,
+    main: String,
+    packages: BTreeMap<String, String>,
+    /// Bundled files that the registry has to supply instead.
+    remove: Vec<String>,
+}
+
+impl ArxivPaper {
+    fn prepare(&self, cache: &Path) -> Result<Paper> {
+        let archive = cache.join(format!("{}.tar", self.id));
+        if !archive.is_file() {
+            fs::create_dir_all(cache)?;
+            println!("xtask: fetching arXiv {}", self.id);
+            let partial = archive.with_extension("part");
+            crate::command::run(
+                Command::new("curl")
+                    .args(["--fail", "--silent", "--show-error", "--location"])
+                    .args(["--max-time", "120", "--output"])
+                    .arg(&partial)
+                    .arg(format!("https://arxiv.org/e-print/{}", self.id)),
+            )?;
+            fs::rename(partial, &archive)?;
+            // arXiv asks automated clients to leave three seconds in between.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        let project = cache.join(&self.id);
+        if project.exists() {
+            fs::remove_dir_all(&project)?;
+        }
+        fs::create_dir_all(&project)?;
+        crate::command::run(
+            Command::new("tar")
+                .args(["--extract", "--no-same-owner", "--file"])
+                .arg(&archive)
+                .arg("--directory")
+                .arg(&project),
+        )?;
+        for file in &self.remove {
+            fs::remove_file(project.join(file))?;
+        }
+        let packages = self
+            .packages
+            .iter()
+            .map(|(name, version)| format!("{name} = \"{version}\"\n"))
+            .collect::<String>();
+        fs::write(project.join("pqty.toml"), format!("[packages]\n{packages}"))?;
+        Ok(Paper {
+            name: self.id.clone(),
+            project,
+            main: self.main.clone(),
+        })
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path, files: bool) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target, files)?;
+        } else if files {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+struct PaperResult {
+    paper: String,
+    engine: String,
+    packages: Vec<String>,
+    /// Packages the static scan missed and a runtime trace added.
+    converged: usize,
+    failure: Option<String>,
+}
+
+impl PaperResult {
+    fn passed(&self) -> bool {
+        self.failure.is_none()
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "paper": self.paper,
+            "packages": self.packages,
+            "engine": self.engine,
+            "passed": self.passed(),
+        });
+        if let Some(reason) = &self.failure {
+            value["reason"] = serde_json::json!(reason);
+        }
+        value
+    }
+}
+
+struct Runner<'a> {
+    harness: &'a Harness,
+    registry: &'a Path,
+    texlive: &'a TexLive,
+    work: &'a Path,
+    formats: PathBuf,
+}
+
+/// Run one step quietly and report the reason in its output if it fails.
+fn step(work: &Path, command: &mut Command, label: &str) -> Result<()> {
+    let output = command.stdin(Stdio::null()).output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    let mut lines = text
+        .lines()
+        .skip_while(|line| !line.starts_with('!') && !line.starts_with("pqty: "));
+    let reason = match (lines.next(), lines.next()) {
+        // Some packages leave the first line of their message empty.
+        (Some(first), Some(second)) if first.trim_end().ends_with(':') => {
+            let detail = second.split_once(')').map_or(second, |(_, detail)| detail);
+            format!("{} {}", first.trim_end(), detail.trim())
+        }
+        (Some(first), _) => first.to_string(),
+        (None, _) => text
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .unwrap_or("no output")
+            .to_string(),
+    };
+    fs::write(work.join(format!("{label}{FAILED_LOG}")), text)?;
+    Err(message(format!("{label}: {reason}")))
+}
+
+impl Runner<'_> {
+    fn pqty(&self, project: &Path) -> Command {
+        let mut command = self.harness.pqty();
+        command
+            .current_dir(project)
+            .arg("--registry")
+            .arg(self.registry)
+            .args(["--progress", "json"]);
+        command
+    }
+
+    /// Engines preload the LaTeX kernel, and packages refuse a kernel from
+    /// another release. Build the formats from the snapshot's own kernel, so
+    /// the results do not depend on when the host's formats were made.
+    fn build_formats(&self) -> Result<()> {
+        let work = &self.formats;
+        let project = work.join("project");
+        fs::create_dir_all(&project)?;
+        fs::write(
+            project.join("main.tex"),
+            "\\documentclass{article}\n\\begin{document}\\end{document}\n",
+        )?;
+        let (lock, store) = (work.join("pqty.lock"), self.work.join("store-0"));
+        let texmf = work.join("texmf");
+        let mut command = self.pqty(&project);
+        command.args(["lock", "main.tex"]);
+        for provider in FORMAT_PROVIDERS {
+            command.args(["--require-provider", provider]);
+        }
+        command
+            .arg("--output")
+            .arg(&lock)
+            .arg("--store")
+            .arg(&store);
+        step(work, &mut command, "lock")?;
+        let mut command = self.pqty(&project);
+        command
+            .args(["install", "--link", "copy", "--lock"])
+            .arg(&lock)
+            .arg("--store")
+            .arg(&store)
+            .arg("--out")
+            .arg(&texmf);
+        step(work, &mut command, "install")?;
+
+        // The empty entry keeps the host font metrics, Unicode data, and
+        // hyphenation patterns reachable after the installed packages.
+        let inputs = search_path([OsString::from("."), recursive_path(&texmf), OsString::new()])?;
+        let builds = FORMATS.map(|(name, engine, arguments)| {
+            let mut command = Command::new(engine);
+            command
+                .current_dir(work)
+                .env("TEXINPUTS", &inputs)
+                .args(["-ini", "-interaction=nonstopmode", "-halt-on-error"])
+                .arg(format!("-jobname={name}"))
+                .arg(format!("-progname={name}"))
+                .args(arguments);
+            step(work, &mut command, name)
+        });
+        builds.into_iter().collect()
+    }
+
+    fn build_all(&self, papers: &[Paper]) -> Vec<PaperResult> {
+        let next = AtomicUsize::new(0);
+        let results = Mutex::new(Vec::with_capacity(papers.len()));
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(MAX_WORKERS)
+            .min(papers.len());
+        std::thread::scope(|scope| {
+            for worker in 0..workers {
+                // Locking holds its store, so workers would wait for each other
+                // in a shared one.
+                let store = self.work.join(format!("store-{worker}"));
+                let (next, results) = (&next, &results);
+                scope.spawn(move || {
+                    while let Some(paper) = papers.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let result = self.build(paper, &store);
+                        match &result.failure {
+                            None if result.converged > 0 => println!(
+                                "xtask: ok      {} (trace added {} packages)",
+                                result.paper, result.converged
+                            ),
+                            None => println!("xtask: ok      {}", result.paper),
+                            Some(reason) => {
+                                println!("xtask: FAILED  {}: {reason}", result.paper);
+                            }
+                        }
+                        results.lock().expect("worker panicked").push(result);
+                    }
+                });
+            }
+        });
+        let mut results = results.into_inner().expect("worker panicked");
+        results.sort_by(|left, right| left.paper.cmp(&right.paper));
+        results
+    }
+
+    fn build(&self, paper: &Paper, store: &Path) -> PaperResult {
+        let mut result = PaperResult {
+            paper: paper.name.clone(),
+            engine: String::new(),
+            packages: Vec::new(),
+            converged: 0,
+            failure: None,
+        };
+        if let Err(error) = self.try_build(paper, store, &mut result) {
+            result.failure = Some(match self.keep_logs(&paper.name) {
+                Ok(()) => error.to_string(),
+                Err(lost) => format!("{error} (its logs were lost: {lost})"),
+            });
+        }
+        result
+    }
+
+    /// Copy the output of failed steps out of the scratch space.
+    fn keep_logs(&self, paper: &str) -> Result<()> {
+        let logs = self.harness.repo.join("target/registry-logs").join(paper);
+        fs::create_dir_all(&logs)?;
+        for entry in fs::read_dir(self.work.join(paper))? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().ends_with(FAILED_LOG) {
+                fs::copy(entry.path(), logs.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn try_build(&self, paper: &Paper, store: &Path, result: &mut PaperResult) -> Result<()> {
+        let work = self.work.join(&result.paper);
+        let project = work.join("project");
+        copy_tree(&paper.project, &project, true)?;
+        let source = String::from_utf8_lossy(&fs::read(project.join(&paper.main))?).into_owned();
+        result.engine = source
+            .lines()
+            .find_map(|line| line.strip_prefix("% !TEX program = "))
+            .unwrap_or("pdflatex")
+            .trim()
+            .to_string();
+
+        let run = PaperBuild {
+            runner: self,
+            engine: &result.engine,
+            main: &paper.main,
+            texmf: work.join("texmf"),
+            lock: work.join("pqty.lock"),
+            store,
+            project,
+            work,
+        };
+        let mut command = run.pqty();
+        command
+            .args(["lock", &paper.main, "--output"])
+            .arg(&run.lock)
+            .arg("--store")
+            .arg(store);
+        run.step(&mut command, "lock")?;
+        let lock: LockFile = read_json(&run.lock)?;
+        result.packages = lock
+            .selections
+            .iter()
+            .map(|selection| format!("{}@{}", selection.package, selection.version))
+            .collect();
+        for selection in &lock.selections {
+            if !lock
+                .closure
+                .iter()
+                .any(|package| package.provider == selection.package)
+            {
+                return Err(message(format!(
+                    "the paper does not use the selected {}",
+                    selection.package
+                )));
+            }
+        }
+        run.install()?;
+        if let Err(first) = run.typeset("build") {
+            // Requests hidden behind macros only show up at run time. Find them
+            // with the full distribution, extend the lock, and build frozen.
+            run.converge().map_err(|error| {
+                message(format!("{first}; the runtime trace did not help: {error}"))
+            })?;
+            let extended: LockFile = read_json(&run.lock)?;
+            result.converged = extended.closure.len().saturating_sub(lock.closure.len());
+            run.install()?;
+            run.typeset("build-converged")?;
+        }
+        // Keep the scratch space small; failed papers stay until the end.
+        fs::remove_dir_all(&run.work)?;
+        Ok(())
+    }
+}
+
+struct PaperBuild<'a> {
+    runner: &'a Runner<'a>,
+    engine: &'a str,
+    main: &'a str,
+    project: PathBuf,
+    texmf: PathBuf,
+    lock: PathBuf,
+    store: &'a Path,
+    work: PathBuf,
+}
+
+impl PaperBuild<'_> {
+    fn pqty(&self) -> Command {
+        self.runner.pqty(&self.project)
+    }
+
+    fn step(&self, command: &mut Command, label: &str) -> Result<()> {
+        step(&self.work, command, label)
+    }
+
+    fn install(&self) -> Result<()> {
+        let mut command = self.pqty();
+        command
+            .args(["install", "--link", "copy", "--lock"])
+            .arg(&self.lock)
+            .arg("--store")
+            .arg(self.store)
+            .arg("--out")
+            .arg(&self.texmf);
+        self.step(&mut command, "install")
+    }
+
+    /// Only the project, the installed tree, and files that belong to the
+    /// engines are on the TeX and BibTeX search paths.
+    fn typeset(&self, label: &str) -> Result<()> {
+        let build = self.work.join(label);
+        // `\include` writes next to its source, relative to the build directory.
+        copy_tree(&self.project, &build, false)?;
+        let mut inputs = vec![OsString::from("."), recursive_path(&self.texmf)];
+        inputs.extend(
+            self.runner
+                .texlive
+                .engine_tex_roots()
+                .iter()
+                .map(|path| recursive_path(path)),
+        );
+        let inputs = search_path(inputs)?;
+        let engine = |pass: &str| {
+            let mut command = self.engine(&build);
+            command.env("TEXINPUTS", &inputs);
+            self.step(&mut command, &format!("{} {pass}", self.engine))
+        };
+        engine("pass 1")?;
+        if self.has_databases(&build)? {
+            let mut bibtex = Command::new("bibtex");
+            bibtex
+                .current_dir(&build)
+                .env(
+                    "BSTINPUTS",
+                    search_path([self.project.clone().into(), recursive_path(&self.texmf)])?,
+                )
+                .env("BIBINPUTS", &self.project)
+                .arg(self.output("")?);
+            self.step(&mut bibtex, "bibtex")?;
+            engine("pass 2")?;
+        }
+        engine("last pass")?;
+        crate::command::nonempty_file(&build.join(self.output(".pdf")?))
+    }
+
+    /// Whether the paper cites databases it has. Published sources often come
+    /// with a finished `.bbl` file instead.
+    fn has_databases(&self, build: &Path) -> Result<bool> {
+        let auxiliary = fs::read(build.join(self.output(".aux")?))?;
+        let auxiliary = String::from_utf8_lossy(&auxiliary);
+        Ok(auxiliary
+            .split_once("\\bibdata{")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .is_some_and(|(databases, _)| {
+                databases
+                    .split(',')
+                    .map(|name| name.trim().trim_end_matches(".bib"))
+                    // revtex and similar classes generate their own databases.
+                    .any(|name| self.project.join(format!("{name}.bib")).is_file())
+            }))
+    }
+
+    /// Name of an output file of this paper.
+    fn output(&self, extension: &str) -> Result<String> {
+        self.main
+            .strip_suffix(".tex")
+            .map(|stem| format!("{stem}{extension}"))
+            .ok_or_else(|| message(format!("{} is not a .tex file", self.main)))
+    }
+
+    fn engine(&self, build: &Path) -> Command {
+        let mut command = Command::new(self.engine);
+        command
+            .current_dir(&self.project)
+            .env("TEXMFHOME", &self.texmf)
+            .env("TEXFORMATS", &self.runner.formats)
+            .args(["-interaction=nonstopmode", "-halt-on-error", "-recorder"])
+            .arg("-no-shell-escape")
+            .arg("-output-directory")
+            .arg(build)
+            .arg(self.main);
+        command
+    }
+
+    fn converge(&self) -> Result<()> {
+        let texlive = self.runner.texlive;
+        let build = self.work.join("discovery");
+        copy_tree(&self.project, &build, false)?;
+        let mut command = self.engine(&build);
+        command.env(
+            "TEXINPUTS",
+            search_path([
+                OsString::from("."),
+                recursive_path(&self.texmf),
+                recursive_path(&texlive.dist),
+            ])?,
+        );
+        self.step(&mut command, "discovery")?;
+        let mut engine_roots = texlive.corpus_engine_roots(None);
+        engine_roots.push(self.runner.formats.clone());
+        let environment = self.work.join("environment.json");
+        let trace = self.work.join("trace.json");
+        self.runner.harness.environment(&self.lock, &environment)?;
+        self.runner.harness.adapt_trace(&AdaptTrace {
+            fls: &build.join(self.output(".fls")?),
+            environment: &environment,
+            project: &self.project,
+            build: &build,
+            package_roots: &[self.texmf.clone(), texlive.dist.clone()],
+            engine_roots: &engine_roots,
+            output: &trace,
+        })?;
+        let mut command = self.pqty();
+        command
+            .arg("converge")
+            .arg("--lock")
+            .arg(&self.lock)
+            .arg("--trace")
+            .arg(&trace)
+            .arg("--store")
+            .arg(self.store);
+        self.step(&mut command, "converge")
+    }
+}

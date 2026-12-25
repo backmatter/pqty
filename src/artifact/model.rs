@@ -21,7 +21,8 @@ pub enum LinkMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockFile {
-    /// Artifact schema identifier; currently [`crate::LOCK_SCHEMA`].
+    /// Artifact schema identifier: [`crate::LOCK_SCHEMA`], or
+    /// [`crate::LOCK_SCHEMA_V2`] when resolved against a pqty registry.
     pub schema: String,
     /// Explicit completeness state of this lock.
     pub stage: LockStage,
@@ -33,6 +34,11 @@ pub struct LockFile {
     /// Pinned package registries/snapshots. Empty until a resolver runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registries: Vec<Registry>,
+    /// Releases the project selected explicitly from a pqty registry
+    /// (`pqty.lock/v2` only). They are resolution inputs: they admit packages
+    /// from outside the TeX distribution and override the snapshot's release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selections: Vec<Selection>,
     /// Generic provider and runtime-file requirements declared by a Consumer.
     /// These are resolution inputs, not inferred explanations, and therefore
     /// participate in Exact Lock reuse.
@@ -294,6 +300,55 @@ pub struct Registry {
 pub enum RegistryKind {
     /// TeX Live network repository (pre-built runfiles, ready to drop in).
     Tlnet,
+    /// Snapshot of a pqty registry, whose releases name their own artifacts.
+    /// Requires `pqty.lock/v2` and `pqty.env/v2`.
+    Pqty,
+}
+
+/// One release a project selected explicitly from a pqty registry.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    /// Registry package name.
+    pub package: String,
+    /// The author's version text.
+    pub version: String,
+    /// The registry's release number, unique within the package.
+    pub sequence: u64,
+    /// SHA-256 identity of the published release record.
+    pub digest: String,
+}
+
+/// One verified download that supplies some or all files of a package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    /// Locations of the same bytes, tried in order.
+    pub urls: Vec<String>,
+    /// How files are stored inside the download.
+    pub format: ArtifactFormat,
+    /// `sha256:<hex>` or `sha512:<hex>` of the downloaded bytes.
+    pub checksum: String,
+    /// Exact download length in bytes.
+    pub size: u64,
+    /// Canonical TDS path to the path inside the archive. Empty means the
+    /// archive already uses TDS paths and supplies every file of the package.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub members: std::collections::BTreeMap<String, String>,
+}
+
+/// Container format of an [`Artifact`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactFormat {
+    /// XZ-compressed tar archive, as published by TeX Live.
+    TarXz,
+    /// Gzip-compressed tar archive.
+    TarGz,
+    /// ZIP archive.
+    Zip,
+    /// The download is the single file named by the only member.
+    File,
 }
 
 /// A package after resolution. Carries identity, provenance, integrity, and the
@@ -354,9 +409,8 @@ pub struct ResolvedPackage {
     pub files: Vec<LockedFile>,
 }
 
-/// Where the resolved bytes come from. Artifact Protocol v1 supports verified
-/// TeX Live registry packages only; future source types require a new protocol
-/// version with complete resolution and installation semantics.
+/// Where the resolved bytes come from. Protocol v1 describes verified TeX Live
+/// containers; `pqty.lock/v2` records each release's own [`Artifact`]s instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageSource {
@@ -374,6 +428,9 @@ pub struct PackageSource {
     /// Size in bytes of the container (tlpdb `containersize`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_size: Option<u64>,
+    /// Verified downloads of a pqty registry release (`pqty.lock/v2` only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<Artifact>,
 }
 
 /// Supported source implementation for package bytes.
@@ -436,7 +493,8 @@ pub enum ResourceKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedEnvironment {
-    /// Artifact schema identifier; currently [`crate::ENVIRONMENT_SCHEMA`].
+    /// Artifact schema identifier: [`crate::ENVIRONMENT_SCHEMA`], or
+    /// [`crate::ENVIRONMENT_SCHEMA_V2`] for a `pqty.lock/v2` lock.
     pub schema: String,
     /// Deterministic SHA-256 identity of the complete environment.
     pub fingerprint: String,

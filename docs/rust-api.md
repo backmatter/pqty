@@ -61,6 +61,9 @@ Scanner coverage and its intentional limits are documented in the
 - `TlpdbIndex` implements it for TeX Live `texlive.tlpdb` metadata.
 - `TlpdbIndex::load` reads local metadata.
 - `TlpdbIndex::load_url` fetches and caches supported HTTPS tlnet metadata.
+- `RegistrySnapshot`, `PackageHistory`, and `Release` are the published
+  documents of a [pqty registry](registry-format.md). Loading one into an index
+  is a CLI operation for now.
 - `resolve` changes a scanned lock to the `Resolved` stage.
 - `require_runtime` adds explicit runtime files or providers without encoding
   why a host tool needs them.

@@ -1,17 +1,18 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::cli::args::{Cli, Command};
+use crate::cli::args::{Cli, Command, RegistryAction, RemoteSelector};
 use crate::cli::config::Config;
+use crate::cli::index::{IndexSource, RegistrySelection, merge_requests};
 use crate::cli::protocol::Capabilities;
 use crate::{
-    BibliographyKind, ConsumerRequirements, ConvergenceStatus, LockFile, PqtyError,
-    RegistryRequest, ResolvedEnvironment, byte_source, converge_trace, fail_on_unresolved_packages,
-    hydrate_lock, install_locked_with_policy, load_convergence_index, load_tlpdb_index,
-    normalized_consumer_requirements, print_explanation, print_tree, print_why, progress,
-    read_lock, read_trace, require_runtime, resolve, scan_cli_project, stable_convergence_report,
-    tlnet_base_from_tlpdb_url, tree_matches_lock, validate_lock, validate_materialized_lock,
-    validate_tlpdb_digest, write_lock,
+    BibliographyKind, ConsumerRequirements, ConvergenceStatus, LockFile, PackageRequest, PqtyError,
+    RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex, byte_source,
+    converge_trace, fail_on_unresolved_packages, hydrate_lock, install_locked_with_policy,
+    load_convergence_index, load_tlpdb_index, normalized_consumer_requirements, print_explanation,
+    print_tree, print_why, progress, read_lock, read_trace, require_runtime, resolve,
+    scan_cli_project, stable_convergence_report, tlnet_base_from_tlpdb_url, tree_matches_lock,
+    validate_lock, validate_materialized_lock, validate_tlpdb_digest, write_lock,
 };
 
 pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
@@ -26,8 +27,17 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         input_roots: cli.input_roots,
         offline: cli.offline,
         allow_insecure: cli.allow_insecure_registry,
+        registry: cli.registry,
+        snapshot: cli.snapshot,
+        packages: cli.packages,
+        no_config: cli.no_config,
     };
     match cli.command {
+        command @ (Command::Add { .. }
+        | Command::Remove { .. }
+        | Command::Update
+        | Command::Search { .. }
+        | Command::Info { .. }) => run_project(&context, &command),
         command @ Command::Registry { .. } => run_registry(&context, command),
         Command::Bundle {
             lock,
@@ -109,16 +119,189 @@ struct ExecutionContext {
     input_roots: Vec<PathBuf>,
     offline: bool,
     allow_insecure: bool,
+    registry: Option<String>,
+    snapshot: Option<RemoteSelector>,
+    packages: Vec<String>,
+    no_config: bool,
 }
 
 impl ExecutionContext {
+    /// The package index for a resolving command. Explicit options win over
+    /// pqty.toml, and a pqty registry never mixes with a TeX Live database.
+    fn index_source(
+        &self,
+        tlpdb: Option<PathBuf>,
+        tlpdb_url: Option<String>,
+        remote: Option<RemoteSelector>,
+    ) -> Result<IndexSource, PqtyError> {
+        let texlive = tlpdb.is_some() || tlpdb_url.is_some() || remote.is_some();
+        if texlive && (self.registry.is_some() || self.snapshot.is_some()) {
+            return Err(PqtyError::Usage(
+                "--registry and --snapshot replace --tlpdb, --tlpdb-url, and --remote".into(),
+            ));
+        }
+        if !texlive && let Some(selection) = self.registry_selection()? {
+            return Ok(IndexSource::Registry(selection));
+        }
+        if self.snapshot.is_some() {
+            return Err(no_registry("--snapshot"));
+        }
+        if !self.packages.is_empty() {
+            return Err(no_registry("--package"));
+        }
+        if !self.config.packages()?.is_empty() {
+            return Err(no_registry("[packages] in pqty.toml"));
+        }
+        Ok(IndexSource::Texlive {
+            request: self.config.registry_request(
+                tlpdb_url,
+                remote,
+                self.offline,
+                self.allow_insecure,
+            )?,
+            tlpdb,
+        })
+    }
+
+    /// The pqty registry chosen by `--registry` or pqty.toml, if any.
+    fn registry_selection(&self) -> Result<Option<RegistrySelection>, PqtyError> {
+        let Some(index) = self.registry.as_deref().or(self.config.index()) else {
+            return Ok(None);
+        };
+        // The configured snapshot belongs to the configured registry.
+        let configured = self
+            .config
+            .snapshot()
+            .filter(|_| self.registry.is_none() || self.registry.as_deref() == self.config.index());
+        let packages = self
+            .config
+            .packages()?
+            .into_iter()
+            .map(Ok)
+            .chain(
+                self.packages
+                    .iter()
+                    .map(|package| PackageRequest::parse(package)),
+            )
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(RegistrySelection {
+            location: RegistryLocation::parse(index, self.allow_insecure)?,
+            snapshot: self
+                .snapshot
+                .as_ref()
+                .or(configured)
+                .and_then(RemoteSelector::snapshot),
+            packages: merge_requests(packages),
+            offline: self.offline,
+            allow_insecure: self.allow_insecure,
+        }))
+    }
+
+    fn required_registry(&self, command: &str) -> Result<RegistrySelection, PqtyError> {
+        self.registry_selection()?
+            .ok_or_else(|| no_registry(&format!("`pqty {command}`")))
+    }
+
+    /// Commands that serve TeX Live providers to browsers do not read pqty
+    /// registries yet.
+    fn reject_registry(&self, command: &str) -> Result<(), PqtyError> {
+        if self.registry.is_some() || self.config.index().is_some() {
+            return Err(PqtyError::Usage(format!(
+                "`pqty {command}` serves TeX Live providers and does not support a pqty registry yet; use --no-config with --remote"
+            )));
+        }
+        Ok(())
+    }
+
     fn scan(&self, root: PathBuf) -> Result<LockFile, PqtyError> {
         scan_cli_project(root, self.project_root.as_deref(), &self.input_roots)
     }
 }
 
+fn no_registry(needed_by: &str) -> PqtyError {
+    PqtyError::Usage(format!(
+        "{needed_by} needs a pqty registry; pass --registry <URL|DIR> or set `index` under [registry] in pqty.toml"
+    ))
+}
+
+fn run_project(context: &ExecutionContext, command: &Command) -> Result<(), PqtyError> {
+    use crate::cli::project;
+    if context.no_config
+        && matches!(
+            command,
+            Command::Add { .. } | Command::Remove { .. } | Command::Update
+        )
+    {
+        return Err(PqtyError::Usage(
+            "this command edits pqty.toml and cannot run with --no-config".into(),
+        ));
+    }
+    match command {
+        Command::Add { names } => project::add(
+            &context.required_registry("add")?,
+            context.registry.as_deref(),
+            context.snapshot.is_some() || context.registry.is_some(),
+            names,
+        ),
+        Command::Remove { names } => project::remove(names),
+        Command::Update => {
+            let mut selection = context.required_registry("update")?;
+            // Without an explicit date this moves to the newest snapshot, not
+            // to the one pqty.toml already names.
+            selection.snapshot = context.snapshot.as_ref().and_then(RemoteSelector::snapshot);
+            project::update(
+                &selection,
+                context
+                    .config
+                    .snapshot()
+                    .and_then(RemoteSelector::snapshot)
+                    .as_deref(),
+            )
+        }
+        Command::Search { query } => project::search(&context.required_registry("search")?, query),
+        Command::Info { name } => project::info(&context.required_registry("info")?, name),
+        _ => unreachable!("project handler received another command"),
+    }
+}
+
+fn run_registry_action(
+    context: &ExecutionContext,
+    action: RegistryAction,
+) -> Result<(), PqtyError> {
+    match action {
+        RegistryAction::Build { source, output } => {
+            let snapshot = context
+                .snapshot
+                .as_ref()
+                .and_then(RemoteSelector::snapshot)
+                .ok_or_else(|| {
+                    PqtyError::Usage("name the snapshot to publish: --snapshot YYYY-MM-DD".into())
+                })?;
+            let report =
+                crate::publish::build_from_archive(&source, &output, &snapshot, context.offline)?;
+            for warning in &report.warnings {
+                eprintln!("pqty: {warning}");
+            }
+            println!(
+                "published {snapshot} with {} packages ({} community), {} new releases, {} new mirrored files",
+                report.packages, report.community, report.new_releases, report.mirrored
+            );
+            println!("{}", report.digest);
+        }
+        RegistryAction::Check { path } => {
+            let report = crate::publish::check(&path)?;
+            println!(
+                "registry is consistent: {} packages ({} community), {}",
+                report.packages, report.community, report.digest
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run_registry(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
     let Command::Registry {
+        action,
         tlpdb,
         remote,
         tlpdb_sha256,
@@ -127,6 +310,10 @@ fn run_registry(context: &ExecutionContext, command: Command) -> Result<(), Pqty
     else {
         unreachable!("registry handler received another command")
     };
+    if let Some(action) = action {
+        return run_registry_action(context, action);
+    }
+    context.reject_registry("registry")?;
     let registry =
         context
             .config
@@ -165,6 +352,7 @@ fn run_package(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
     else {
         unreachable!("package handler received another command")
     };
+    context.reject_registry("package")?;
 
     let registry = context.config.registry_request(
         tlpdb_url,
@@ -203,6 +391,7 @@ fn run_mirror(context: &ExecutionContext, command: Command) -> Result<(), PqtyEr
     else {
         unreachable!("mirror handler received another command")
     };
+    context.reject_registry("mirror")?;
     let registry = context.config.registry_request(
         tlpdb_url,
         remote,
@@ -291,13 +480,7 @@ fn run_languages(context: &ExecutionContext, command: Command) -> Result<(), Pqt
         )?
         .0
     } else {
-        let registry = context.config.registry_request(
-            tlpdb_url,
-            None,
-            context.offline,
-            context.allow_insecure,
-        )?;
-        load_tlpdb_index(tlpdb, registry.as_ref())?
+        context.index_source(tlpdb, tlpdb_url, None)?.load()?
     };
     publish_json(&index.resolve_languages(&languages)?, output.as_deref())
 }
@@ -331,13 +514,8 @@ fn run_tree(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
         unreachable!("tree handler received another command");
     };
     let mut lock = context.scan(root)?;
-    let registry = context.config.registry_request(
-        tlpdb_url,
-        remote,
-        context.offline,
-        context.allow_insecure,
-    )?;
-    resolve(&mut lock, &load_tlpdb_index(tlpdb, registry.as_ref())?);
+    let index = context.index_source(tlpdb, tlpdb_url, remote)?.load()?;
+    resolve(&mut lock, &index);
     print_tree(&lock);
     Ok(())
 }
@@ -354,13 +532,8 @@ fn run_why(context: &ExecutionContext, command: Command) -> Result<(), PqtyError
         unreachable!("why handler received another command");
     };
     let mut lock = context.scan(root)?;
-    let registry = context.config.registry_request(
-        tlpdb_url,
-        remote,
-        context.offline,
-        context.allow_insecure,
-    )?;
-    resolve(&mut lock, &load_tlpdb_index(tlpdb, registry.as_ref())?);
+    let index = context.index_source(tlpdb, tlpdb_url, remote)?.load()?;
+    resolve(&mut lock, &index);
     print_why(&lock, &provider);
     Ok(())
 }
@@ -377,13 +550,9 @@ fn run_resolve(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
         unreachable!("resolve handler received another command");
     };
     let mut lock = context.scan(root)?;
-    let registry = context.config.registry_request(
-        tlpdb_url,
-        remote,
-        context.offline,
-        context.allow_insecure,
-    )?;
-    resolve(&mut lock, &load_tlpdb_index(tlpdb, registry.as_ref())?);
+    let index = context.index_source(tlpdb, tlpdb_url, remote)?.load()?;
+    resolve(&mut lock, &index);
+    suggest_packages(&lock, &index);
     validate_lock(&lock)?;
     match output {
         Some(path) => {
@@ -440,27 +609,30 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
         unreachable!("lock handler received another command");
     };
     let scanned = context.scan(root)?;
-    let registry = context.config.registry_request(
-        tlpdb_url,
-        remote,
-        context.offline,
-        context.allow_insecure,
-    )?;
+    let index_source = context.index_source(tlpdb.clone(), tlpdb_url, remote)?;
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;
-    if required_languages.is_empty()
-        && let Some(lock) = refresh_existing_lock(
-            &scanned,
-            &output,
-            tlpdb.as_deref(),
-            registry.as_ref(),
-            tlpdb_sha256.as_deref(),
-            &consumer_requirements,
-        )
-    {
-        return publish_refreshed_lock(&lock, &output);
+    if required_languages.is_empty() {
+        let refreshed = match &index_source {
+            IndexSource::Texlive { tlpdb, request } => refresh_existing_lock(
+                &scanned,
+                &output,
+                tlpdb.as_deref(),
+                request.as_ref(),
+                tlpdb_sha256.as_deref(),
+                &consumer_requirements,
+            ),
+            IndexSource::Registry(selection) => {
+                reuse_lock(&scanned, &output, &consumer_requirements, |lock| {
+                    selection.matches(lock, tlpdb_sha256.as_deref())
+                })
+            }
+        };
+        if let Some(lock) = refreshed {
+            return publish_refreshed_lock(&lock, &output);
+        }
     }
-    let index = load_tlpdb_index(tlpdb, registry.as_ref())?;
+    let index = index_source.load()?;
     if let Some(expected) = tlpdb_sha256.as_deref() {
         validate_tlpdb_digest(&index, expected)?;
     }
@@ -474,7 +646,7 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
     );
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;
-    let source = byte_source(registry.as_ref(), &index)?;
+    let source = byte_source(index_source.request(), &index)?;
     let store = context.config.store_dir(store);
     if let Some(refreshed) = refresh_local_lock(
         &scanned,
@@ -490,7 +662,7 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
     resolve(&mut lock, &index);
     require_runtime(&mut lock, &index, &required_files, &required_providers)?;
     fail_on_unresolved_packages(&lock)?;
-    warn_on_unprovided_packages(&lock);
+    warn_on_unprovided_packages(&lock, &index);
     hydrate_lock(&mut lock, &index, &source, &store)?;
     ResolvedEnvironment::from_lock(&lock)?;
     write_lock(&output, &lock)?;
@@ -663,7 +835,21 @@ pub(super) fn refresh_existing_lock(
     expected_tlpdb_digest: Option<&str>,
     consumer_requirements: &ConsumerRequirements,
 ) -> Option<LockFile> {
-    if tlpdb.is_some() || !output.is_file() || crate::has_registry_inputs(scanned) {
+    if tlpdb.is_some() {
+        return None;
+    }
+    reuse_lock(scanned, output, consumer_requirements, |lock| {
+        registry_selection_matches(lock, registry_request, expected_tlpdb_digest)
+    })
+}
+
+fn reuse_lock(
+    scanned: &LockFile,
+    output: &Path,
+    consumer_requirements: &ConsumerRequirements,
+    selection_matches: impl FnOnce(&LockFile) -> bool,
+) -> Option<LockFile> {
+    if !output.is_file() || crate::has_registry_inputs(scanned) {
         return None;
     }
     let Ok(existing) = read_lock(output) else {
@@ -671,7 +857,7 @@ pub(super) fn refresh_existing_lock(
     };
     if validate_materialized_lock(&existing).is_err()
         || resolution_requirements(scanned) != resolution_requirements(&existing)
-        || !registry_selection_matches(&existing, registry_request, expected_tlpdb_digest)
+        || !selection_matches(&existing)
         || existing.consumer_requirements != *consumer_requirements
     {
         return None;
@@ -683,7 +869,7 @@ pub(super) fn refresh_existing_lock(
 fn refresh_local_lock(
     scanned: &LockFile,
     output: &Path,
-    index: &crate::TlpdbIndex,
+    index: &TlpdbIndex,
     source: &crate::PackageByteSource,
     store: &Path,
     requirements: &ConsumerRequirements,
@@ -781,7 +967,7 @@ pub(super) fn registry_selection_matches(
     let Some(registry) = lock
         .registries
         .iter()
-        .find(|registry| registry.id == "tlnet")
+        .find(|registry| registry.id == "tlnet" && registry.kind == crate::RegistryKind::Tlnet)
     else {
         return false;
     };
@@ -860,12 +1046,14 @@ fn resolution_requirements(lock: &LockFile) -> BTreeSet<(String, String, bool)> 
 
 /// Name the scanned packages no provider ships: the lock leaves them out, and
 /// TeX reports any of them the document really loads.
-fn warn_on_unprovided_packages(lock: &LockFile) {
+fn warn_on_unprovided_packages(lock: &LockFile, index: &TlpdbIndex) {
+    let suggested = suggest_packages(lock, index);
     let names = lock
         .unresolved
         .iter()
         .filter(|item| item.kind == "package" && item.candidates.is_empty())
         .map(|item| item.name.as_str())
+        .filter(|name| !suggested.contains(*name))
         .collect::<BTreeSet<_>>();
     if !names.is_empty() {
         eprintln!(
@@ -873,4 +1061,31 @@ fn warn_on_unprovided_packages(lock: &LockFile) {
             names.into_iter().collect::<Vec<_>>().join(", ")
         );
     }
+}
+
+/// Say which registry packages would supply unresolved requests. Packages from
+/// outside the TeX distribution are never added without being selected.
+fn suggest_packages(lock: &LockFile, index: &TlpdbIndex) -> BTreeSet<String> {
+    let mut suggested = BTreeSet::new();
+    for item in &lock.unresolved {
+        if item.kind != "package" || !item.candidates.is_empty() {
+            continue;
+        }
+        let Some((file, requests)) = ["sty", "cls", "bst"].iter().find_map(|extension| {
+            let file = format!("{}.{extension}", item.name);
+            let requests = index.suggestions(&file);
+            (!requests.is_empty()).then_some((file, requests))
+        }) else {
+            continue;
+        };
+        if suggested.insert(item.name.clone()) {
+            eprintln!(
+                "pqty: {}:{} needs {file}, which is not in the TeX distribution; run `pqty add {}`",
+                item.source.path,
+                item.source.line,
+                requests.join("` or `pqty add ")
+            );
+        }
+    }
+    suggested
 }

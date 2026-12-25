@@ -2,14 +2,14 @@
 fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
     let root = temporary_test_root("runtime-closure");
     let alpha_path = root.join("texmf-dist/tex/latex/alpha/alpha.sty");
-    let beta_path = root.join("texmf-dist/tex/latex/beta/beta.sty");
+    let beta_path = root.join("texmf-dist/tex/latex/beta/beta.image.sty");
     let gamma_path = root.join("texmf-dist/tex/latex/gamma/gamma.sty");
     fs::create_dir_all(alpha_path.parent().unwrap()).unwrap();
     fs::create_dir_all(beta_path.parent().unwrap()).unwrap();
     fs::create_dir_all(gamma_path.parent().unwrap()).unwrap();
     fs::write(
         &alpha_path,
-        br"\RequirePackage{beta}\IfFileExists{gamma.sty}{}{}",
+        br"\RequirePackage{beta.image}\IfFileExists{gamma.sty}{}{}",
     )
     .unwrap();
     fs::write(&beta_path, br"\ProvidesPackage{beta}").unwrap();
@@ -27,7 +27,7 @@ fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
         "category Package\n",
         "revision 1\n",
         "runfiles size=1\n",
-        " texmf-dist/tex/latex/beta/beta.sty\n",
+        " texmf-dist/tex/latex/beta/beta.image.sty\n",
         "\n",
         "name gamma\n",
         "category Package\n",
@@ -70,7 +70,7 @@ fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
         .iter()
         .find(|package| package.provider == "beta")
         .unwrap();
-    assert_eq!(beta.runtime_requests, vec!["beta.sty"]);
+    assert_eq!(beta.runtime_requests, vec!["beta.image.sty"]);
     assert_eq!(beta.requested_by, vec!["alpha"]);
     let gamma = lock
         .closure

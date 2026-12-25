@@ -103,28 +103,33 @@ pub(super) fn extract_required_container(
             "provider {provider} requests more than {MAX_PROVIDER_RUNFILES} archive entries"
         )));
     }
+    let mut file = decompress_xz_file(&mut compressed, cache_path, provider, expanded_limit)?;
+    visit_required_tar(&mut file, provider, runfiles, visitor)
+}
+
+/// Decompress an XZ container into a temporary file positioned at its start.
+pub(super) fn decompress_xz_file(
+    compressed: &mut impl io::BufRead,
+    cache_path: &Path,
+    provider: &str,
+    expanded_limit: u64,
+) -> Result<tempfile::NamedTempFile, PqtyError> {
     let mut output = BoundedFileWriter {
         file: temporary_file(cache_path, "expanded")?,
         written: 0,
         limit: expanded_limit,
         description: provider.to_owned(),
     };
-    lzma_rs::xz_decompress(&mut compressed, &mut output).map_err(|error| {
+    lzma_rs::xz_decompress(compressed, &mut output).map_err(|error| {
         PqtyError::Usage(format!("xz decompress container {provider}: {error:?}"))
     })?;
-    output
-        .file
-        .as_file()
-        .sync_all()
-        .map_err(|source| PqtyError::Io {
-            path: output.file.path().to_owned(),
-            source,
-        })?;
+    // The expanded archive is scratch data that never outlives this process, so
+    // it is not flushed to disk.
     output.file.rewind().map_err(|source| PqtyError::Io {
         path: output.file.path().to_owned(),
         source,
     })?;
-    visit_required_tar(&mut output.file, provider, runfiles, visitor)
+    Ok(output.file)
 }
 
 pub(super) fn visit_required_tar(

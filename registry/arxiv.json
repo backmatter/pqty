@@ -1,0 +1,44 @@
+[
+  {
+    "id": "2611.08706v1",
+    "main": "main.tex",
+    "packages": { "acl": "2025-08-19" },
+    "remove": ["acl.sty"]
+  },
+  {
+    "id": "2611.27511v1",
+    "main": "MAIN.tex",
+    "packages": { "icml": "2025" },
+    "remove": ["algorithm.sty", "algorithmic.sty", "fancyhdr.sty", "icml2025.bst", "icml2025.sty"]
+  },
+  {
+    "id": "2612.07924v1",
+    "main": "james-hopf.tex",
+    "packages": { "lipics": "3.1.3" },
+    "remove": ["cc-by.pdf", "lipics-logo-bw.pdf", "lipics-v2021.cls", "orcid.pdf"]
+  },
+  {
+    "id": "2612.27441v1",
+    "main": "main.tex",
+    "packages": { "cvpr": "2027" },
+    "remove": ["cvpr.sty"]
+  },
+  {
+    "id": "2612.30830v1",
+    "main": "main.tex",
+    "packages": { "tmlr": "2023-06-30" },
+    "remove": ["fancyhdr.sty", "tmlr.bst", "tmlr.sty"]
+  },
+  {
+    "id": "2612.35090v1",
+    "main": "neurips_2025.tex",
+    "packages": { "neurips": "2025" },
+    "remove": ["neurips_2025.sty"]
+  },
+  {
+    "id": "2612.38631v1",
+    "main": "main.tex",
+    "packages": { "iclr": "2026" },
+    "remove": ["fancyhdr.sty", "iclr2026_conference.bst", "iclr2026_conference.sty", "natbib.sty"]
+  }
+]

@@ -23,7 +23,20 @@ fn is_known_command(name: &str) -> bool {
             | "bibliography"
             | "bibliographystyle"
             | "includegraphics"
-    )
+    ) || beamer_theme_prefix(name).is_some()
+}
+
+/// Beamer loads `\usetheme{x}` as the package `beamerthemex`, and its other
+/// theme commands likewise. Returns the package name prefix.
+pub(crate) fn beamer_theme_prefix(command: &str) -> Option<&'static str> {
+    match command {
+        "usetheme" => Some("beamertheme"),
+        "usecolortheme" => Some("beamercolortheme"),
+        "usefonttheme" => Some("beamerfonttheme"),
+        "useinnertheme" => Some("beamerinnertheme"),
+        "useoutertheme" => Some("beameroutertheme"),
+        _ => None,
+    }
 }
 
 /// Environments whose bodies are verbatim and must not be scanned for commands.

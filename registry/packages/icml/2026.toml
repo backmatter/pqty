@@ -1,0 +1,12 @@
+version = "2026"
+released = "2025-11-07"
+description = "ICML conference paper style"
+homepage = "https://icml.cc"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://media.icml.cc/Conferences/ICML2026/Styles/icml2026.zip"]
+format = "zip"
+sha256 = "8b29290f5828e176debb57ea9cc00252502973d55ea561a2f18a7f0a326bfc6c"
+size = 228368
+files = ["icml2026.sty", "icml2026.bst"]

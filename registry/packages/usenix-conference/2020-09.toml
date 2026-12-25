@@ -1,0 +1,12 @@
+version = "2020-09"
+released = "2020-09-01"
+description = "USENIX conference paper style"
+homepage = "https://www.usenix.org/conferences/author-resources/paper-templates"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://www.usenix.org/sites/default/files/usenix-2020-09.sty"]
+format = "file"
+sha256 = "2278c83173e084a00fcf76d3227acb971f5137ecea993a5b4e13a9b2bd67b45e"
+size = 3795
+files = ["usenix-2020-09.sty"]

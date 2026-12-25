@@ -1,0 +1,13 @@
+version = "1.6.1"
+released = "2026-10-20"
+description = "Curriculum vitae and cover letter class"
+homepage = "https://github.com/posquit0/Awesome-CV"
+license = "LPPL-1.3c"
+redistributable = true
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/posquit0/Awesome-CV/dfe863541ccc6ea624c48338a7ce550494530b31/awesome-cv.cls"]
+format = "file"
+sha256 = "8b7813776345b2218d318dd6fa33245970e06558c057e548eef2aece95ae42e2"
+size = 32809
+files = ["awesome-cv.cls"]

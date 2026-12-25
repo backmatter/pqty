@@ -1,0 +1,23 @@
+% !TEX program = pdflatex
+\documentclass[10pt,a4paper,ragged2e,withhyper]{altacv}
+\geometry{left=1.25cm,right=1.25cm,top=1.5cm,bottom=1.5cm,columnsep=1.2cm}
+\usepackage{paracol}
+\begin{document}
+\name{First Author}
+\tagline{Example Position}
+\personalinfo{\email{first@example.org}\location{Example City}\github{example}}
+\makecvheader
+\columnratio{0.6}
+\begin{paracol}{2}
+\cvsection{Experience}
+\cvevent{Researcher}{Example University}{2020 -- 2026}{Example City}
+\begin{itemize}
+\item Wrote a test document.
+\end{itemize}
+\switchcolumn
+\cvsection{Strengths}
+\cvtag{Testing}\cvtag{Typesetting}
+\divider
+\cvskill{English}{5}
+\end{paracol}
+\end{document}

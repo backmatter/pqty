@@ -32,6 +32,17 @@ pub(super) struct Cli {
     /// HTTPS provides transport integrity, not publisher authentication.
     #[arg(long, global = true)]
     pub(super) allow_insecure_registry: bool,
+    /// Resolve against a published pqty registry: an HTTPS URL or a local
+    /// directory. Replaces the TeX Live database options.
+    #[arg(long = "registry", global = true, value_name = "URL|DIR")]
+    pub(super) registry: Option<String>,
+    /// Registry snapshot to use. Defaults to pqty.toml, then the newest one.
+    #[arg(long, global = true, value_name = "latest|YYYY-MM-DD")]
+    pub(super) snapshot: Option<RemoteSelector>,
+    /// Select a registry package from outside the TeX distribution, or an exact
+    /// version. May be repeated; overrides the same package in pqty.toml.
+    #[arg(long = "package", global = true, value_name = "NAME[@VERSION]")]
+    pub(super) packages: Vec<String>,
     /// Progress output written to stderr. Consumers should negotiate and select
     /// `json`; ordinary invocations default to human-readable progress.
     #[arg(long, global = true, value_enum, default_value_t = progress::ProgressOutput::Human)]
@@ -96,8 +107,33 @@ fn valid_iso_date(value: &str) -> bool {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum Command {
-    /// Inspect the exact installed provider index without resolving a project.
+    /// Select registry packages for this project and record them in pqty.toml.
+    Add {
+        /// Package names, each with an optional exact version.
+        #[arg(required = true, value_name = "NAME[@VERSION]")]
+        names: Vec<String>,
+    },
+    /// Remove packages from this project's pqty.toml.
+    Remove {
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+    },
+    /// Move this project to the newest registry snapshot, or to `--snapshot`.
+    /// Selected package versions stay as they are.
+    Update,
+    /// Search a registry by package name, filename, or description.
+    Search { query: String },
+    /// Show a registry package: license, source, files, versions, build results.
+    Info {
+        #[arg(value_name = "NAME[@VERSION]")]
+        name: String,
+    },
+    /// Inspect the exact installed provider index without resolving a project,
+    /// or maintain a pqty registry.
+    #[command(args_conflicts_with_subcommands = true)]
     Registry {
+        #[command(subcommand)]
+        action: Option<RegistryAction>,
         #[arg(long)]
         tlpdb: Option<PathBuf>,
         #[arg(long, conflicts_with = "tlpdb")]
@@ -413,4 +449,19 @@ pub(super) enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum RegistryAction {
+    /// Publish the snapshot named by `--snapshot` from registry sources.
+    Build {
+        /// Directory with registry.toml and packages/.
+        #[arg(long, default_value = "registry")]
+        source: PathBuf,
+        /// Published registry directory, created or appended to.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Verify every document of a published registry directory.
+    Check { path: PathBuf },
 }

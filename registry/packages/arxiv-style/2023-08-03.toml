@@ -1,0 +1,13 @@
+version = "2023-08-03"
+released = "2023-08-03"
+description = "Preprint style based on the NIPS style"
+homepage = "https://github.com/kourgeorge/arxiv-style"
+license = "MIT"
+redistributable = true
+
+[[artifact]]
+urls = ["https://raw.githubusercontent.com/kourgeorge/arxiv-style/920514696f6e7270cab0558fd97c44515c63b4c4/arxiv.sty"]
+format = "file"
+sha256 = "5ca551dbda41573265dd8c1e9c983ba9729f7d4070a9f1503dd8c7fd65d1dc46"
+size = 7642
+files = ["arxiv.sty"]

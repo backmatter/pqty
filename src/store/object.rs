@@ -73,6 +73,36 @@ pub(super) fn provider_manifest_digest(files: &[StoredFile]) -> Result<[u8; 32],
     Ok(hasher.finalize().into())
 }
 
+/// Integrity over the sorted path and content manifest, as recorded in locks.
+pub(super) fn provider_integrity(files: &[StoredFile]) -> Result<String, PqtyError> {
+    Ok(format!(
+        "sha256-{}",
+        BASE64.encode(provider_manifest_digest(files)?)
+    ))
+}
+
+/// What identifies the content of a remote package before it is unpacked.
+///
+/// Its checksums fix that content, so the store already holds the result of
+/// unpacking it once. The objects are rehashed again when a tree is installed
+/// or a file is exported.
+fn fixed_content(
+    source: &PackageByteSource,
+    container_checksum: Option<&str>,
+    artifacts: &[crate::Artifact],
+) -> Result<Option<String>, PqtyError> {
+    Ok(match source {
+        PackageByteSource::Remote { .. } => container_checksum.map(ToString::to_string),
+        PackageByteSource::Artifacts { .. } => Some(serde_json::to_string(
+            &artifacts
+                .iter()
+                .map(|artifact| (&artifact.checksum, &artifact.members))
+                .collect::<Vec<_>>(),
+        )?),
+        PackageByteSource::Local { .. } => None,
+    })
+}
+
 pub(super) fn materialize_provider(
     index: &impl PackageRegistry,
     provider: &str,
@@ -86,12 +116,10 @@ pub(super) fn materialize_provider(
         .package(provider)
         .map(|meta| meta.runfiles.clone())
         .unwrap_or_default();
-    // A remote checksum fixes the container's content, so the store already
-    // holds the result of unpacking it once. Its objects are rehashed again
-    // when a tree is installed or a file is exported.
-    let record = container_checksum
-        .filter(|_| matches!(source, PackageByteSource::Remote { .. }))
-        .map(|checksum| materialization_record_path(store_dir, provider, checksum, &runfiles))
+    let release = index.release(provider);
+    let artifacts = release.map_or(&[][..], |release| release.artifacts.as_slice());
+    let record = fixed_content(source, container_checksum, artifacts)?
+        .map(|content| materialization_record_path(store_dir, provider, &content, &runfiles))
         .transpose()?;
     if let Some(record) = &record
         && let Some(materialized) = reuse_materialization(store_dir, record)?
@@ -109,6 +137,7 @@ pub(super) fn materialize_provider(
         provider,
         container_checksum,
         container_size,
+        artifacts,
         &runfiles,
         &mut |relative, reader| {
             let object = store_reader(store_dir, reader, None)?;
@@ -146,6 +175,13 @@ pub(super) fn materialize_provider(
     let provider_hex = hex::encode(provider_digest);
     let integrity = format!("sha256-{}", BASE64.encode(provider_digest));
     let store_key = format!("sha256:{provider_hex}");
+    if let Some(expected) = release.and_then(|release| release.integrity.as_deref())
+        && expected != integrity
+    {
+        return Err(PqtyError::Usage(format!(
+            "content of package {provider} differs from its registry release\n  expected: {expected}\n  got:      {integrity}"
+        )));
+    }
     write_store_manifest(
         store_dir,
         &provider_hex,
@@ -277,8 +313,13 @@ pub(super) fn emit_hydration_download_plan(
     source: &PackageByteSource,
     entries: &[&ResolvedPackage],
 ) -> Result<(), PqtyError> {
-    let PackageByteSource::Remote { cache_dir, .. } = source else {
-        return Ok(());
+    let cache_dir = match source {
+        PackageByteSource::Local { .. } => return Ok(()),
+        PackageByteSource::Artifacts { cache_dir, .. } => {
+            emit_artifact_download_plan(cache_dir, entries);
+            return Ok(());
+        }
+        PackageByteSource::Remote { cache_dir, .. } => cache_dir,
     };
     let mut bytes_total = 0_u64;
     let mut bytes_cached = 0_u64;
@@ -316,6 +357,35 @@ pub(super) fn emit_hydration_download_plan(
         );
     }
     Ok(())
+}
+
+/// Report how much of the release artifacts behind `entries` must be fetched.
+pub(super) fn emit_artifact_download_plan(cache_dir: &Path, entries: &[&ResolvedPackage]) {
+    let artifacts = entries.iter().flat_map(|entry| {
+        entry
+            .source
+            .artifacts
+            .iter()
+            .map(move |artifact| (entry.provider.as_str(), artifact))
+    });
+    let (mut items, mut items_cached, mut bytes, mut bytes_cached) = (0, 0, 0_u64, 0_u64);
+    for (provider, artifact) in artifacts {
+        items += 1;
+        bytes = bytes.saturating_add(artifact.size);
+        if super::artifact::artifact_cache_path(cache_dir, provider, artifact).is_file() {
+            items_cached += 1;
+            bytes_cached = bytes_cached.saturating_add(artifact.size);
+        }
+    }
+    if items > 0 {
+        progress::download_plan(
+            progress::DownloadCategory::Packages,
+            items,
+            items_cached,
+            Some(bytes),
+            Some(bytes_cached),
+        );
+    }
 }
 
 pub(super) fn write_store_manifest(

@@ -5,10 +5,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::artifact::model::{
     BibliographyKind, ConsumerRequirements, InputTrace, Location, LockFile, LockStage,
-    ResolvedPackage, TraceReport,
+    RegistryKind, ResolvedPackage, TraceReport,
 };
 use crate::{
-    LOCK_SCHEMA, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, TRACE_REPORT_SCHEMA, TRACE_SCHEMA,
+    LOCK_SCHEMA, LOCK_SCHEMA_V2, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, TRACE_REPORT_SCHEMA,
+    TRACE_SCHEMA,
 };
 
 /// Refuse package requests several providers could satisfy: a lock must not
@@ -56,6 +57,7 @@ pub fn validate_lock(lock: &LockFile) -> Result<(), PqtyError> {
     }
 
     let registry_ids = validate_registries(lock)?;
+    validate_registry_protocol(lock)?;
     let providers = validate_provider_records(lock, &registry_ids)?;
     validate_provider_graph(lock, &providers)?;
     validate_resolved_consumer_requirements(lock)?;
@@ -68,9 +70,9 @@ pub fn validate_lock(lock: &LockFile) -> Result<(), PqtyError> {
 }
 
 fn validate_lock_header(lock: &LockFile) -> Result<BTreeSet<&str>, PqtyError> {
-    if lock.schema != LOCK_SCHEMA {
+    if lock.schema != LOCK_SCHEMA && lock.schema != LOCK_SCHEMA_V2 {
         return Err(PqtyError::Usage(format!(
-            "unsupported lock schema {}; expected {LOCK_SCHEMA}",
+            "unsupported lock schema {}; expected {LOCK_SCHEMA} or {LOCK_SCHEMA_V2}",
             lock.schema
         )));
     }
@@ -143,6 +145,8 @@ fn validate_lock_references(
 fn validate_scanned_lock(lock: &LockFile) -> Result<(), PqtyError> {
     if !lock.environment.is_empty()
         || !lock.registries.is_empty()
+        || !lock.selections.is_empty()
+        || lock.schema != LOCK_SCHEMA
         || !lock.closure.is_empty()
         || !lock.consumer_requirements.is_empty()
     {
@@ -186,6 +190,61 @@ fn validate_registries(lock: &LockFile) -> Result<BTreeSet<&str>, PqtyError> {
         validate_sha256_colon(digest, "registry metadata digest")?;
     }
     Ok(registry_ids)
+}
+
+/// Protocol v1 describes TeX Live containers only. Protocol v2 pins exactly one
+/// pqty registry snapshot, and every provider names its own artifacts.
+fn validate_registry_protocol(lock: &LockFile) -> Result<(), PqtyError> {
+    let invalid = |message: String| Err(PqtyError::Usage(message));
+    if lock.schema == LOCK_SCHEMA {
+        if lock
+            .registries
+            .iter()
+            .any(|registry| registry.kind != RegistryKind::Tlnet)
+            || !lock.selections.is_empty()
+            || lock
+                .closure
+                .iter()
+                .any(|entry| !entry.source.artifacts.is_empty())
+        {
+            return invalid(format!(
+                "{LOCK_SCHEMA} cannot describe pqty registry packages; expected {LOCK_SCHEMA_V2}"
+            ));
+        }
+        return Ok(());
+    }
+    if !matches!(lock.registries.as_slice(), [registry]
+        if registry.kind == RegistryKind::Pqty && registry.snapshot.is_some())
+    {
+        return invalid(format!(
+            "{LOCK_SCHEMA_V2} must pin exactly one pqty registry snapshot"
+        ));
+    }
+    let mut selected = BTreeSet::new();
+    for selection in &lock.selections {
+        validate_provider_identifier(&selection.package, "selected package")?;
+        validate_sha256_colon(&selection.digest, "selected release digest")?;
+        if invalid_artifact_text(&selection.version) || !selected.insert(&selection.package) {
+            return invalid(format!(
+                "lock has an invalid or repeated selection of {}",
+                selection.package
+            ));
+        }
+    }
+    for entry in &lock.closure {
+        if entry.source.container_checksum.is_some() || entry.source.artifacts.is_empty() {
+            return invalid(format!(
+                "provider {} must record its release artifacts",
+                entry.provider
+            ));
+        }
+        crate::registry::validate_artifacts(
+            &entry.provider,
+            &entry.source.artifacts,
+            entry.files.iter().map(|file| file.tds_path.as_str()),
+        )?;
+    }
+    Ok(())
 }
 
 fn validate_provider_records<'a>(

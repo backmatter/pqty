@@ -1,0 +1,39 @@
+% !TEX program = pdflatex
+\documentclass[letterpaper, 10 pt, conference]{ieeeconf}
+\IEEEoverridecommandlockouts
+\overrideIEEEmargins
+\title{\LARGE \bf A Test Paper}
+\author{First Author$^{1}$% <-this % stops a space
+\thanks{$^{1}$First Author is with Example University {\tt\small first@example.org}}%
+}
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+\pagestyle{empty}
+\begin{abstract}
+This paper checks that the class builds.
+\end{abstract}
+\section{Introduction}
+A short paragraph with inline math $a^2 + b^2 = c^2$ and a display:
+\begin{equation}
+  \int_0^1 x^2 \, dx = \frac{1}{3}.
+\end{equation}
+Earlier work~\cite{knuth84} covers this.
+\begin{table}[t]
+  \centering
+  \caption{A small table.}
+  \begin{tabular}{lr}
+    \hline
+    Name & Value \\
+    \hline
+    One & 1 \\
+    Two & 2 \\
+    \hline
+  \end{tabular}
+\end{table}
+
+\section{Conclusion}
+The end.
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use crate::source::parser::{ParsedCommand, scan_commands, split_names};
+use crate::source::parser::{ParsedCommand, beamer_theme_prefix, scan_commands, split_names};
 use crate::source::resolve::{
     canonical_or_original, digest_bytes, enqueue_source_file, normalize_project_path,
     read_source_file, resolve_tex_input, resolve_with_extensions,
@@ -21,6 +21,9 @@ struct ScanContext {
     document_class: Option<ClassRecord>,
     loaded_classes: BTreeMap<String, ClassRecord>,
     packages: BTreeMap<String, PackageRecord>,
+    /// Theme commands seen so far. Other classes define their own
+    /// `\usetheme`, so these count only once Beamer is known to be loaded.
+    themes: Vec<(VirtualPath, Location, ParsedCommand)>,
     inputs: Vec<InputRecord>,
     bibliographies: Vec<BibliographyRecord>,
     graphics: Vec<GraphicRecord>,
@@ -36,6 +39,7 @@ impl ScanContext {
             document_class: None,
             loaded_classes: BTreeMap::new(),
             packages: BTreeMap::new(),
+            themes: Vec::new(),
             inputs: Vec::new(),
             bibliographies: Vec::new(),
             graphics: Vec::new(),
@@ -50,6 +54,7 @@ impl ScanContext {
             generated_with: concat!("pqty ", env!("CARGO_PKG_VERSION")).to_string(),
             environment: Environment::default(),
             registries: Vec::new(),
+            selections: Vec::new(),
             consumer_requirements: ConsumerRequirements::default(),
             root: self.root.as_str().to_string(),
             sources: self.sources.into_values().collect(),
@@ -62,6 +67,14 @@ impl ScanContext {
             closure: Vec::new(),
             unresolved: self.unresolved,
         }
+    }
+
+    fn uses_beamer(&self) -> bool {
+        self.document_class
+            .iter()
+            .chain(self.loaded_classes.values())
+            .any(|class| class.name.contains("beamer"))
+            || self.packages.contains_key("beamerarticle")
     }
 
     fn source_location(path: &VirtualPath, line: usize) -> Location {
@@ -193,8 +206,16 @@ pub fn scan_project_at_with_roots(
 pub fn scan_source(source: &impl SourceTree, root: VirtualPath) -> Result<LockFile, PqtyError> {
     let mut context = ScanContext::new(root);
     let mut queue = VecDeque::from([(context.root.clone(), None)]);
-    while let Some((path, prefetched)) = queue.pop_front() {
-        scan_file(source, &mut context, &path, prefetched, &mut queue)?;
+    loop {
+        while let Some((path, prefetched)) = queue.pop_front() {
+            scan_file(source, &mut context, &path, prefetched, &mut queue)?;
+        }
+        if context.themes.is_empty() || !context.uses_beamer() {
+            break;
+        }
+        for (path, location, command) in std::mem::take(&mut context.themes) {
+            handle_packages(source, &mut context, &path, &location, &command, &mut queue)?;
+        }
     }
     Ok(context.into_lock())
 }
@@ -305,6 +326,11 @@ fn handle_command(
         "includegraphics" => {
             handle_graphics(tree, context, current_path, &source, command)?;
         }
+        name if beamer_theme_prefix(name).is_some() => {
+            context
+                .themes
+                .push((current_path.clone(), source, command.clone()));
+        }
         _ => {}
     }
     Ok(())
@@ -366,7 +392,9 @@ fn handle_packages(
     command: &ParsedCommand,
     queue: &mut VecDeque<(VirtualPath, Option<Vec<u8>>)>,
 ) -> Result<(), PqtyError> {
+    let prefix = beamer_theme_prefix(&command.name).unwrap_or_default();
     for name in command.required.iter().flat_map(|value| split_names(value)) {
+        let name = format!("{prefix}{name}");
         let resolved = resolve_with_extensions(tree, current_path, &name, &["sty"])?;
         let resolved_path = enqueue_source_file(resolved, queue);
         context

@@ -126,6 +126,22 @@ sources and publish verified files from a shared server cache. The small
 browser adapter persists only requested files using native browser storage.
 See [package serving](docs/package-serving.md).
 
+## Packages from outside TeX Live
+
+TeX Live does not ship most conference and thesis styles. A
+[pqty registry](docs/registry-format.md) adds them to a TeX Live snapshot:
+
+```sh
+pqty add neurips@2025 --registry https://registry.example
+pqty lock main.tex
+```
+
+`pqty.toml` records the choice, and the lock records the exact download. pqty
+suggests such a package when a document needs one but never adds it by itself.
+No public registry is hosted yet. Its sources are in [`registry/`](registry/);
+the [format documentation](docs/registry-format.md#building-a-registry) shows
+how to build it into a local directory and use that.
+
 ## Snapshots and offline use
 
 Remote resolution accepts:
@@ -209,7 +225,7 @@ filesystem.
 Current limits:
 
 - scanning is conservative rather than a TeX interpreter;
-- TeX Live `tlpdb` is the only built-in registry backend;
+- registry backends are TeX Live `tlpdb` and the draft pqty registry format;
 - environment fingerprints cover packages, not engine binaries, formats,
   external tools, or system fonts;
 - lock and trace JSON inputs are limited to 64 MiB;
@@ -220,6 +236,7 @@ Current limits:
 - [Architecture](docs/architecture.md)
 - [Complete CLI and configuration reference](docs/cli.md)
 - [Rust API overview](docs/rust-api.md)
+- [Registry format](docs/registry-format.md)
 - [Lock format](docs/lockfile-schema.md)
 - [Environment format](docs/environment-schema.md)
 - [Trace format](docs/trace-schema.md)
@@ -231,7 +248,8 @@ Artifact Protocol v1 covers `pqty.lock/v1`, `pqty.env/v1`, `pqty.trace/v1`,
 `pqty.trace-report/v1`, `pqty.convergence-report/v1`, and
 `pqty.progress/v1`. A binary that advertises these v1 schemas retains read
 compatibility for their valid artifacts; integrations should still negotiate
-capabilities.
+capabilities. `pqty.lock/v2` and `pqty.env/v2` are produced only with a pqty
+registry.
 
 ## Help and contributing
 

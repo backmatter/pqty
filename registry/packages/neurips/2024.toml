@@ -1,0 +1,12 @@
+version = "2024"
+released = "2024-05-02"
+description = "NeurIPS conference paper style"
+homepage = "https://neurips.cc"
+license = "unknown"
+
+[[artifact]]
+urls = ["https://media.neurips.cc/Conferences/NeurIPS2024/Styles.zip"]
+format = "zip"
+sha256 = "67a5a2e6ef6af3f14cd03fd1d557351a3128648abd29c45310bb190f5552d322"
+size = 186748
+files = ["Styles/neurips_2024.sty"]

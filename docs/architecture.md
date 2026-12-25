@@ -66,6 +66,13 @@ independent package version ranges. It:
 4. scans selected runtime files for additional explicit loads;
 5. records why each provider entered the closure.
 
+A [pqty registry](registry-format.md) snapshot is read into the same index. It
+contains a complete TeX Live snapshot and packages from outside it, so a lock
+still pins exactly one registry. Community packages take part in file lookup
+only when the project selected them; otherwise the index keeps them as
+suggestions. Releases name their own artifacts, which replace the tlnet
+container convention.
+
 TeX Live categories do not distinguish all package data from engine support.
 Providers in `Package`, `TLCore`, and `ConTeXt` contribute declared TEXMF data
 and its dependencies. Binary-only, collection, and installation providers stay
@@ -200,11 +207,13 @@ fetch individual files, rather than the distribution registry or containers.
 | `src/artifact/` | Artifact models, validation, environment projection, and I/O |
 | `src/path.rs` | Portable project and TDS path rules |
 | `src/source/` | Source trees, scanning, and local resolution |
-| `src/registry/` | TeX Live parsing, ownership, and provider resolution |
+| `src/registry/` | TeX Live parsing, registry snapshots, ownership, and provider resolution |
 | `src/store/` | HTTP/cache bounds, archives, objects, and installation |
+| `src/publish.rs` | Building and checking a published pqty registry |
 | `src/convergence.rs` | Transactional trace-driven lock extension |
 | `src/cli/` | Configuration, protocol output, and command orchestration |
 | `adapters/fls/` | Kpathsea recorder conversion |
+| `registry/` | Sources and test papers of the pqty registry |
 | `schemas/` | Machine-readable protocol schemas |
 | `tests/golden/` | Frozen compatibility artifacts |
 

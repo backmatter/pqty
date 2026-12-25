@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/backmatter/pqty/main/schemas/pqty.registry-compat.schema.json",
+  "title": "pqty.registry-compat/v1",
+  "description": "Readers ignore unknown fields.",
+  "type": "object",
+  "required": [
+    "schema",
+    "snapshot",
+    "engines",
+    "results"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pqty.registry-compat/v1"
+    },
+    "snapshot": {
+      "type": "string",
+      "minLength": 1
+    },
+    "engines": {
+      "type": "string",
+      "minLength": 1
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "paper",
+          "packages",
+          "engine",
+          "passed"
+        ],
+        "properties": {
+          "paper": {
+            "type": "string",
+            "minLength": 1
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "engine": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

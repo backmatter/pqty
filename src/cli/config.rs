@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -6,7 +7,7 @@ use serde::Deserialize;
 
 use crate::cli::args::RemoteSelector;
 use crate::{
-    DEFAULT_TLNET, MetadataCachePolicy, PqtyError, RegistryRequest, TEXLIVE_ARCHIVE_ROOT,
+    DEFAULT_TLNET, MetadataCachePolicy, PackageRequest, PqtyError, RegistryRequest,
     default_store_dir,
 };
 
@@ -17,6 +18,9 @@ use crate::{
 pub(super) struct Config {
     #[serde(default)]
     registry: RegistryConfig,
+    /// Selected registry packages: name to exact version, or `*`.
+    #[serde(default)]
+    packages: BTreeMap<String, String>,
     #[serde(default)]
     store: StoreConfig,
 }
@@ -28,6 +32,11 @@ struct RegistryConfig {
     url: Option<String>,
     /// Rolling (`latest`) or immutable dated (`YYYY-MM-DD`) Registry Snapshot.
     remote: Option<RemoteSelector>,
+    /// Published pqty registry: an HTTPS URL or a directory. Replaces `url`
+    /// and `remote`.
+    index: Option<String>,
+    /// Snapshot of `index`; the newest one when omitted.
+    snapshot: Option<RemoteSelector>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -44,16 +53,55 @@ impl Config {
 
     fn load_from(path: &Path) -> Result<Self, PqtyError> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|source| PqtyError::Toml {
-                path: path.to_path_buf(),
-                source: Box::new(source),
-            }),
+            Ok(text) => {
+                let config: Self = toml::from_str(&text).map_err(|source| PqtyError::Toml {
+                    path: path.to_path_buf(),
+                    source: Box::new(source),
+                })?;
+                config.validate(path)?;
+                Ok(config)
+            }
             Err(source) if source.kind() == ErrorKind::NotFound => Ok(Config::default()),
             Err(source) => Err(PqtyError::Io {
                 path: path.to_path_buf(),
                 source,
             }),
         }
+    }
+
+    fn validate(&self, path: &Path) -> Result<(), PqtyError> {
+        let problem = if self.registry.index.is_some() {
+            (self.registry.url.is_some() || self.registry.remote.is_some())
+                .then_some("`index` replaces `url` and `remote`; keep only one of them")
+        } else {
+            self.registry
+                .snapshot
+                .is_some()
+                .then_some("`snapshot` needs `index`; TeX Live dates use `remote`")
+        };
+        problem.map_or(Ok(()), |problem| {
+            Err(PqtyError::Usage(format!(
+                "{}: [registry] {problem}",
+                path.display()
+            )))
+        })
+    }
+
+    /// The pqty registry location configured for this project.
+    pub(super) fn index(&self) -> Option<&str> {
+        self.registry.index.as_deref()
+    }
+
+    /// The configured snapshot of that registry.
+    pub(super) fn snapshot(&self) -> Option<&RemoteSelector> {
+        self.registry.snapshot.as_ref()
+    }
+
+    pub(super) fn packages(&self) -> Result<Vec<PackageRequest>, PqtyError> {
+        self.packages
+            .iter()
+            .map(|(name, version)| PackageRequest::new(name, Some(version)))
+            .collect()
     }
 
     /// Effective Registry Snapshot request from CLI flags merged with config.
@@ -126,19 +174,9 @@ impl RemoteSelector {
                 allow_insecure,
             }),
             Self::Dated(date) => {
-                let (year, month, day) = (&date[0..4], &date[5..7], &date[8..10]);
-                Ok(RegistryRequest {
-                    url: format!(
-                        "{TEXLIVE_ARCHIVE_ROOT}/{year}/{month}/{day}/tlnet/tlpkg/texlive.tlpdb.xz"
-                    ),
-                    snapshot: Some(date),
-                    cache_policy: if offline {
-                        MetadataCachePolicy::Offline
-                    } else {
-                        MetadataCachePolicy::Immutable
-                    },
-                    allow_insecure,
-                })
+                let mut request = RegistryRequest::dated_texlive(&date, offline);
+                request.allow_insecure = allow_insecure;
+                Ok(request)
             }
         }
     }
@@ -185,6 +223,15 @@ mod tests {
 
         fs::write(&path, "[registry\n").expect("invalid config");
         Config::load_from(&path).expect_err("invalid TOML");
+
+        for text in [
+            "[registry]\nindex = \"registry\"\nremote = \"latest\"\n",
+            "[registry]\nsnapshot = \"2026-07-26\"\n",
+        ] {
+            fs::write(&path, text).expect("config");
+            let error = Config::load_from(&path).expect_err("contradictory registry");
+            assert!(error.to_string().contains("[registry]"), "{error}");
+        }
         fs::remove_dir_all(directory).expect("cleanup");
     }
 }
