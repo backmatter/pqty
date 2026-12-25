@@ -29,6 +29,14 @@ A package from outside TeX Live is still never used unless the project selects
 it. `pqty lock` asks the registry only when a package is missing, to say which
 `pqty add` command helps. Nothing else about the project is sent.
 
+texe does select a package by itself when TeX stops at a missing file that the
+built-in registry ships, tells the user, and records the exact release in
+`texe.lock`. Its users expect a paper to build without setup. The built-in
+registry makes that safe enough: every entry is reviewed, the index is signed,
+and one file name belongs to one package. pqty itself also works with other
+registries, for which none of this is known, so there the choice stays
+explicit.
+
 ## Consequences
 
 The combination of a database and a registry snapshot from different dates has

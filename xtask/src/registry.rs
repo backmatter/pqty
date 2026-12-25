@@ -662,6 +662,10 @@ fn missing_request(log: &str) -> Option<(&'static str, String)> {
             let (file, _) = rest.split_once("' not found")?;
             return Some(("--file", file.to_string()));
         }
+        if let Some((_, rest)) = line.split_once("babel Error: Unknown option '") {
+            let (language, _) = rest.split_once('\'')?;
+            return Some(("--file", format!("{language}.ldf")));
+        }
         if line.contains(" not loadable: ") {
             // `! Font T1/cmr/m/n/10=ecrm1000 at 10.0pt not loadable: ...`
             let (_, font) = line.rsplit_once('=')?;
