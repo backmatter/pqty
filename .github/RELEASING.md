@@ -19,6 +19,9 @@ then:
 7. uploads the five archives and `SHA256SUMS`; and
 8. publishes the draft as an immutable GitHub release.
 
+Only step 3 is described here. The other steps are the same in every project
+and live in [backmatter/.github](https://github.com/backmatter/.github#releasing).
+
 ## Repository configuration
 
 - Store the release GitHub App client ID in the repository variable
