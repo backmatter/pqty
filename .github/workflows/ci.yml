@@ -55,7 +55,7 @@ jobs:
         run: rustup show active-toolchain
 
       - name: Restore compiled dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/faster' }}
 
@@ -95,7 +95,7 @@ jobs:
       - name: Install headless Chromium
         run: vp exec -- playwright install --with-deps --only-shell chromium
       - name: Restore compiled dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/faster' }}
 
@@ -121,8 +121,10 @@ jobs:
         uses: ./.github/actions/texlive
 
       - name: Restore compiled dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # The registry workflow uses this one as well.
+          shared-key: xtask
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/faster' }}
 
       - name: Verify common project, Runtime Convergence and five-project corpus
