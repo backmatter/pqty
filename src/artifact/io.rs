@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{Read as _, Write};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -39,17 +39,7 @@ pub fn read_trace(path: &Path) -> Result<InputTrace, PqtyError> {
 
 fn read_text_bounded(path: &Path, limit: u64) -> Result<String, PqtyError> {
     let file = fs::File::open(path).map_err(PqtyError::io(path))?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(PqtyError::io(path))?;
-    if bytes.len() as u64 > limit {
-        return Err(PqtyError::Usage(format!(
-            "artifact {} exceeds the supported {} MiB limit",
-            path.display(),
-            limit / (1024 * 1024)
-        )));
-    }
+    let bytes = crate::read_bounded(file, limit, &path.display().to_string())?;
     String::from_utf8(bytes)
         .map_err(|_| PqtyError::Usage(format!("artifact {} is not valid UTF-8", path.display())))
 }
@@ -116,32 +106,19 @@ pub(crate) fn unique_sibling(path: &Path, label: &str) -> Result<PathBuf, PqtyEr
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use crate::artifact::io::read_text_bounded;
 
-    fn temporary_directory() -> PathBuf {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("pqty-artifact-{}-{nonce}", std::process::id()));
-        fs::create_dir(&path).expect("temporary directory");
-        path
-    }
-
     #[test]
     fn bounded_artifact_reader_rejects_oversized_and_non_utf8_input() {
-        let directory = temporary_directory();
-        let path = directory.join("artifact.json");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("artifact.json");
         fs::write(&path, b"12345").expect("oversized artifact");
         let error = read_text_bounded(&path, 4).expect_err("size limit");
-        assert!(error.to_string().contains("exceeds"));
+        assert!(error.to_string().contains("exceeded"));
 
         fs::write(&path, [0xff]).expect("non-UTF-8 artifact");
         let error = read_text_bounded(&path, 4).expect_err("UTF-8");
         assert!(error.to_string().contains("UTF-8"));
-        fs::remove_dir_all(directory).expect("cleanup");
     }
 }

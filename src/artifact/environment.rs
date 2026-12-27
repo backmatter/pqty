@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use crate::artifact::model::{
     EnvironmentFile, EnvironmentPackage, EnvironmentRequirements, InputTrace, LockFile,
     ResolvedEnvironment, ResourceKind, TraceMatch, TraceReport, TraceScope,
@@ -10,7 +8,7 @@ use crate::artifact::model::{
 use crate::artifact::validation::{
     validate_materialized_lock, validate_trace, validate_trace_report,
 };
-use crate::{ENVIRONMENT_SCHEMA, PqtyError, TRACE_REPORT_SCHEMA};
+use crate::{ENVIRONMENT_SCHEMA, PqtyError, TRACE_REPORT_SCHEMA, digest_bytes};
 
 pub(crate) fn font_filename_is_case_folded(kind: Option<&ResourceKind>) -> bool {
     matches!(
@@ -19,12 +17,6 @@ pub(crate) fn font_filename_is_case_folded(kind: Option<&ResourceKind>) -> bool 
     )
 }
 
-fn is_outline_font_file(kind: &ResourceKind) -> bool {
-    matches!(
-        kind,
-        ResourceKind::OpenTypeFont | ResourceKind::TrueTypeFont
-    )
-}
 impl ResolvedEnvironment {
     /// Build the renderer-facing environment described by a fully materialized
     /// lock.
@@ -45,7 +37,6 @@ impl ResolvedEnvironment {
         let mut font_maps = BTreeSet::new();
         let mut packages = Vec::with_capacity(lock.closure.len());
         let mut files = Vec::new();
-        let mut owners: BTreeMap<String, String> = BTreeMap::new();
 
         for entry in &lock.closure {
             engines.extend(entry.engines.iter().cloned());
@@ -66,13 +57,6 @@ impl ResolvedEnvironment {
             });
 
             for file in &entry.files {
-                if let Some(previous) = owners.insert(file.tds_path.clone(), entry.provider.clone())
-                {
-                    return Err(PqtyError::Usage(format!(
-                        "package file collision at {}: {} and {}",
-                        file.tds_path, previous, entry.provider
-                    )));
-                }
                 let request_name = Path::new(&file.tds_path)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -90,9 +74,7 @@ impl ResolvedEnvironment {
         }
 
         packages.sort_by(|left, right| left.provider.cmp(&right.provider));
-        files.sort_by(|left, right| {
-            (&left.tds_path, &left.owner).cmp(&(&right.tds_path, &right.owner))
-        });
+        files.sort_by(|left, right| left.tds_path.cmp(&right.tds_path));
         for font_map in &font_maps {
             let matches = files
                 .iter()
@@ -125,7 +107,7 @@ impl ResolvedEnvironment {
             files,
         };
         let bytes = serde_json::to_vec(&environment)?;
-        environment.fingerprint = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+        environment.fingerprint = digest_bytes(&bytes);
         Ok(environment)
     }
 
@@ -162,7 +144,7 @@ impl ResolvedEnvironment {
                 .entry(file.request_name.as_str())
                 .or_default()
                 .push(file);
-            if is_outline_font_file(&file.kind) {
+            if font_filename_is_case_folded(Some(&file.kind)) {
                 by_folded_font_path.insert(file.tds_path.to_ascii_lowercase(), file);
                 by_folded_font_request
                     .entry(file.request_name.to_ascii_lowercase())
@@ -188,40 +170,25 @@ impl ResolvedEnvironment {
                 ignored.push(input.clone());
                 continue;
             }
-            let candidate = match input.resolved.as_deref() {
-                Some(path) => {
-                    let path = normalize_trace_path(path);
-                    by_path.get(path.as_str()).copied().or_else(|| {
-                        font_filename_is_case_folded(input.kind.as_ref())
-                            .then(|| by_folded_font_path.get(&path.to_ascii_lowercase()).copied())
-                            .flatten()
-                    })
+            let case_folded = font_filename_is_case_folded(input.kind.as_ref());
+            let candidate = if let Some(path) = input.resolved.as_deref() {
+                let path = normalize_trace_path(path);
+                match by_path.get(path) {
+                    None if case_folded => by_folded_font_path.get(&path.to_ascii_lowercase()),
+                    file => file,
                 }
-                None => by_request
-                    .get(input.requested.as_str())
-                    .and_then(|candidates| (candidates.len() == 1).then_some(candidates[0]))
-                    .or_else(|| {
-                        font_filename_is_case_folded(input.kind.as_ref())
-                            .then(|| {
-                                by_folded_font_request
-                                    .get(&input.requested.to_ascii_lowercase())
-                                    .and_then(|candidates| {
-                                        (candidates.len() == 1).then_some(candidates[0])
-                                    })
-                            })
-                            .flatten()
-                    })
-                    .or_else(|| {
-                        matches!(input.kind.as_ref(), Some(ResourceKind::FontFamily))
-                            .then(|| {
-                                by_folded_font_stem
-                                    .get(&input.requested.to_ascii_lowercase())
-                                    .and_then(|candidates| {
-                                        (candidates.len() == 1).then_some(candidates[0])
-                                    })
-                            })
-                            .flatten()
-                    }),
+                .copied()
+            } else {
+                only(by_request.get(input.requested.as_str())).or_else(|| {
+                    let requested = input.requested.to_ascii_lowercase();
+                    if case_folded {
+                        only(by_folded_font_request.get(&requested))
+                    } else if input.kind == Some(ResourceKind::FontFamily) {
+                        only(by_folded_font_stem.get(&requested))
+                    } else {
+                        None
+                    }
+                })
             };
             match candidate {
                 Some(file) => matched.push(TraceMatch {
@@ -242,14 +209,16 @@ impl ResolvedEnvironment {
     }
 }
 
-pub(crate) fn normalize_trace_path(path: &str) -> String {
-    let path = path
-        .trim_start_matches("./")
-        .trim_start_matches('/')
-        .replace('\\', "/");
-    path.strip_prefix("texmf-dist/")
-        .unwrap_or(&path)
-        .to_string()
+fn only<'a>(files: Option<&Vec<&'a EnvironmentFile>>) -> Option<&'a EnvironmentFile> {
+    match files?.as_slice() {
+        [file] => Some(file),
+        _ => None,
+    }
+}
+
+/// The TDS path of a validated trace path.
+pub(crate) fn normalize_trace_path(path: &str) -> &str {
+    path.strip_prefix("texmf-dist/").unwrap_or(path)
 }
 
 pub(crate) fn resource_kind(path: &str) -> ResourceKind {

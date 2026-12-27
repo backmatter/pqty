@@ -1,5 +1,4 @@
 use std::io;
-use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,39 +19,9 @@ impl VirtualPath {
     ///
     /// Returns an error for absolute, empty, or parent-traversing paths.
     pub fn new(path: impl AsRef<str>) -> Result<Self, PqtyError> {
-        let normalized = path.as_ref().replace('\\', "/");
-        validate_portable_path(&normalized, "project path")?;
-        let path = Path::new(&normalized);
-        let mut parts = Vec::new();
-        for component in path.components() {
-            match component {
-                Component::Normal(part) => {
-                    parts.push(
-                        part.to_str()
-                            .ok_or_else(|| {
-                                PqtyError::Usage(format!(
-                                    "project path is not valid UTF-8: {}",
-                                    path.display()
-                                ))
-                            })?
-                            .to_string(),
-                    );
-                }
-                Component::CurDir
-                | Component::ParentDir
-                | Component::RootDir
-                | Component::Prefix(_) => {
-                    return Err(PqtyError::Usage(format!(
-                        "project path is not normalized: {}",
-                        path.display()
-                    )));
-                }
-            }
-        }
-        if parts.is_empty() {
-            return Err(PqtyError::Usage("project path cannot be empty".to_string()));
-        }
-        Ok(Self(parts.join("/")))
+        let path = path.as_ref().replace('\\', "/");
+        validate_portable_path(&path, "project path")?;
+        Ok(Self(path))
     }
 
     #[must_use]

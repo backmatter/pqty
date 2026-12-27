@@ -30,10 +30,7 @@ pub(crate) fn temporary_file(
                 .write(true)
                 .open(path)
         })
-        .map_err(|source| PqtyError::Io {
-            path: path.to_owned(),
-            source,
-        })
+        .map_err(PqtyError::io(path))
 }
 
 pub(crate) fn temporary_directory(
@@ -43,10 +40,7 @@ pub(crate) fn temporary_directory(
     tempfile::Builder::new()
         .prefix(&prefix(path, label)?)
         .tempdir_in(usable_parent(path))
-        .map_err(|source| PqtyError::Io {
-            path: path.to_owned(),
-            source,
-        })
+        .map_err(PqtyError::io(path))
 }
 
 /// Replace `output` with content whose digest every reader checks, such as a
@@ -67,10 +61,9 @@ pub(crate) fn publish_verifiable_file(
 /// Replace `output` with content nothing can check or fetch again, such as a
 /// lock or an exported file, after it has reached the disk.
 pub(crate) fn publish_file(file: tempfile::NamedTempFile, output: &Path) -> Result<(), PqtyError> {
-    file.as_file().sync_all().map_err(|source| PqtyError::Io {
-        path: file.path().to_owned(),
-        source,
-    })?;
+    file.as_file()
+        .sync_all()
+        .map_err(PqtyError::io(file.path()))?;
     publish_verifiable_file(file, output)?;
     // Match artifact publication's existing best-effort directory durability.
     if let Ok(directory) = fs::File::open(usable_parent(output)) {
