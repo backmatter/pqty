@@ -8,7 +8,6 @@ use crate::{
     PackageSource, PackageSourceKind, Registry, RegistryKind, RegistryRequest, ResolvedPackage,
     ResourceKind, VirtualPath, scan_source, write_lock,
 };
-use std::fs;
 
 fn scanned(source: &[u8]) -> LockFile {
     let mut tree = MemorySourceTree::default();
@@ -56,16 +55,8 @@ fn hydrated(mut lock: LockFile) -> LockFile {
 
 #[test]
 fn source_only_changes_refresh_without_resolving_the_closure() {
-    let root = std::env::temp_dir().join(format!(
-        "pqty-refresh-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).expect("temporary directory");
-    let output = root.join("pqty.lock");
+    let root = tempfile::tempdir().expect("temporary directory");
+    let output = root.path().join("pqty.lock");
     let first = hydrated(scanned(br"\usepackage{foo} first"));
     write_lock(&output, &first).expect("lock");
 
@@ -112,21 +103,12 @@ fn source_only_changes_refresh_without_resolving_the_closure() {
         )
         .is_none()
     );
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn consumer_requirement_changes_disable_exact_lock_reuse() {
-    let root = std::env::temp_dir().join(format!(
-        "pqty-requirements-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).expect("temporary directory");
-    let output = root.join("pqty.lock");
+    let root = tempfile::tempdir().expect("temporary directory");
+    let output = root.path().join("pqty.lock");
     let mut existing = hydrated(scanned(br"\usepackage{foo}"));
     existing.consumer_requirements.providers = vec!["foo".to_string()];
     write_lock(&output, &existing).expect("lock");
@@ -149,7 +131,6 @@ fn consumer_requirement_changes_disable_exact_lock_reuse() {
         .is_none(),
         "removing a Consumer requirement must force fresh resolution"
     );
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

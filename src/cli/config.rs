@@ -64,16 +64,13 @@ impl Config {
                 Ok(config)
             }
             Err(source) if source.kind() == ErrorKind::NotFound => Ok(Config::default()),
-            Err(source) => Err(PqtyError::Io {
-                path: path.to_path_buf(),
-                source,
-            }),
+            Err(error) => Err(PqtyError::io(path)(error)),
         }
     }
 
     fn validate(&self, path: &Path) -> Result<(), PqtyError> {
         if self.registry.key.is_some() && self.registry.index.is_none() {
-            return Err(PqtyError::Usage(format!(
+            return Err(PqtyError::usage(format!(
                 "{}: [registry] `key` needs the `index` it belongs to",
                 path.display()
             )));
@@ -117,7 +114,12 @@ impl Config {
         offline: bool,
         allow_insecure: bool,
     ) -> Result<Option<RegistryRequest>, PqtyError> {
-        if let Some(url) = cli_url {
+        let (url, remote) = if cli_url.is_some() || cli_remote.is_some() {
+            (cli_url, cli_remote)
+        } else {
+            (self.registry.url.clone(), self.registry.remote.clone())
+        };
+        if let Some(url) = url {
             let request = RegistryRequest {
                 url,
                 snapshot: None,
@@ -131,26 +133,9 @@ impl Config {
             request.validate()?;
             return Ok(Some(request));
         }
-        if let Some(selector) = cli_remote {
-            return selector.registry_request(offline, allow_insecure).map(Some);
-        }
-        if let Some(url) = self.registry.url.clone() {
-            let request = RegistryRequest {
-                url,
-                snapshot: None,
-                cache_policy: if offline {
-                    MetadataCachePolicy::Offline
-                } else {
-                    MetadataCachePolicy::Revalidate
-                },
-                allow_insecure,
-            };
-            request.validate()?;
-            return Ok(Some(request));
-        }
-        self.registry.remote.clone().map_or(Ok(None), |selector| {
-            selector.registry_request(offline, allow_insecure).map(Some)
-        })
+        remote
+            .map(|selector| selector.registry_request(offline, allow_insecure))
+            .transpose()
     }
 
     pub(super) fn store_dir(&self, cli_store: Option<PathBuf>) -> PathBuf {
@@ -189,38 +174,23 @@ impl RemoteSelector {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use crate::cli::config::Config;
 
-    fn temporary_directory(label: &str) -> PathBuf {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "pqty-config-{label}-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).expect("temporary directory");
-        path
-    }
-
     #[test]
     fn missing_configuration_uses_defaults() {
-        let directory = temporary_directory("missing");
-        let config =
-            Config::load_from(&directory.join("absent.toml")).expect("missing config is optional");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let config = Config::load_from(&directory.path().join("absent.toml"))
+            .expect("missing config is optional");
         assert!(config.registry.url.is_none());
         assert!(config.registry.remote.is_none());
         assert!(config.store.path.is_none());
-        fs::remove_dir_all(directory).expect("cleanup");
     }
 
     #[test]
     fn invalid_or_unknown_configuration_is_an_error() {
-        let directory = temporary_directory("invalid");
-        let path = directory.join("pqty.toml");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("pqty.toml");
         fs::write(&path, "[registry]\nremtoe = \"latest\"\n").expect("config");
         let error = Config::load_from(&path).expect_err("unknown key");
         assert!(error.to_string().contains("unknown field"));
@@ -231,6 +201,5 @@ mod tests {
         fs::write(&path, "[registry]\nkey = \"ed25519:00\"\n").expect("config");
         let error = Config::load_from(&path).expect_err("key without its registry");
         assert!(error.to_string().contains("[registry]"), "{error}");
-        fs::remove_dir_all(directory).expect("cleanup");
     }
 }
