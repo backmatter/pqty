@@ -213,6 +213,12 @@ impl LanguageManifest {
             .into_iter()
             .collect()
     }
+
+    pub(crate) fn providers(&self) -> impl Iterator<Item = String> {
+        self.languages
+            .iter()
+            .map(|language| language.provider.clone())
+    }
 }
 
 impl TlpdbIndex {
@@ -315,11 +321,7 @@ pub fn require_languages(
     names: &[String],
 ) -> Result<LanguageManifest, PqtyError> {
     let manifest = index.resolve_languages(names)?;
-    let providers = manifest
-        .languages
-        .iter()
-        .map(|language| language.provider.clone())
-        .collect::<Vec<_>>();
+    let providers = manifest.providers().collect::<Vec<_>>();
     let mut updated = lock.clone();
     require_runtime(&mut updated, index, &manifest.runtime_files(), &providers)?;
     *lock = updated;

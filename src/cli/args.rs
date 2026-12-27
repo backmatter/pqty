@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde::Deserialize;
 
 use crate::{LinkMode, progress};
@@ -141,20 +141,7 @@ pub(super) enum Command {
     },
     /// Inspect the exact installed provider index without resolving a project,
     /// or maintain a pqty registry.
-    #[command(args_conflicts_with_subcommands = true)]
-    Registry {
-        #[command(subcommand)]
-        action: Option<RegistryAction>,
-        #[arg(long)]
-        tlpdb: Option<PathBuf>,
-        #[arg(long, conflicts_with = "tlpdb")]
-        remote: Option<RemoteSelector>,
-        #[arg(long)]
-        tlpdb_sha256: Option<String>,
-        /// Include runtime filename ownership for a host's snapshot-bound lookup cache.
-        #[arg(long)]
-        runtime_files: bool,
-    },
+    Registry(RegistryArgs),
     /// Export verified locked package bytes for another machine or offline use.
     Bundle {
         #[arg(long)]
@@ -180,58 +167,11 @@ pub(super) enum Command {
         schema: String,
     },
     /// Prepare one provider for lazy clients, without reading project sources.
-    Package {
-        /// Registry provider name, mutually exclusive with --file.
-        #[arg(long, required_unless_present = "file", conflicts_with = "file")]
-        provider: Option<String>,
-        /// Exact TDS path or literal basename with unique registry ownership.
-        #[arg(
-            long,
-            required_unless_present = "provider",
-            conflicts_with = "provider"
-        )]
-        file: Option<String>,
-        #[arg(long, conflicts_with = "tlpdb_url")]
-        tlpdb: Option<PathBuf>,
-        #[arg(long, conflicts_with = "tlpdb")]
-        tlpdb_url: Option<String>,
-        #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
-        remote: Option<RemoteSelector>,
-        /// Expected SHA-256 of the decompressed registry metadata.
-        #[arg(long)]
-        tlpdb_sha256: Option<String>,
-        #[arg(long)]
-        store: Option<PathBuf>,
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    Package(PackageArgs),
     /// Publish all runtime packages before serving requests (no project required).
-    Mirror {
-        #[arg(long, conflicts_with = "tlpdb_url")]
-        tlpdb: Option<PathBuf>,
-        #[arg(long, conflicts_with = "tlpdb")]
-        tlpdb_url: Option<String>,
-        #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
-        remote: Option<RemoteSelector>,
-        #[arg(long)]
-        tlpdb_sha256: Option<String>,
-        #[arg(long)]
-        store: Option<PathBuf>,
-        /// Root for public objects, provider manifests and completion catalogs.
-        #[arg(short, long)]
-        output: PathBuf,
-    },
+    Mirror(MirrorArgs),
     /// Atomically export one prepared package file for immutable hosting.
-    PackageFile {
-        #[arg(long)]
-        manifest: PathBuf,
-        #[arg(long)]
-        store: Option<PathBuf>,
-        #[arg(long)]
-        path: String,
-        #[arg(short, long)]
-        output: PathBuf,
-    },
+    PackageFile(PackageFileArgs),
     /// Export verified package file hashes and sizes, without installing a tree.
     Files {
         #[arg(long, default_value = "pqty.lock")]
@@ -254,30 +194,9 @@ pub(super) enum Command {
         output: PathBuf,
     },
     /// Export typed font-map declarations for an exact locked environment.
-    FontMaps {
-        #[arg(long, default_value = "pqty.lock")]
-        lock: PathBuf,
-        #[arg(long, conflicts_with = "tlpdb_url")]
-        tlpdb: Option<PathBuf>,
-        #[arg(long, conflicts_with = "tlpdb")]
-        tlpdb_url: Option<String>,
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    FontMaps(FontMapsArgs),
     /// Resolve explicit language declarations and their exact runtime paths.
-    Languages {
-        /// Optional lock binding the query to its exact registry snapshot.
-        #[arg(long)]
-        lock: Option<PathBuf>,
-        #[arg(long = "language", required = true)]
-        languages: Vec<String>,
-        #[arg(long, conflicts_with = "tlpdb_url")]
-        tlpdb: Option<PathBuf>,
-        #[arg(long, conflicts_with = "tlpdb")]
-        tlpdb_url: Option<String>,
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    Languages(LanguagesArgs),
     /// Print the dependency graph inferred from a root .tex file.
     Scan {
         /// Root TeX file to scan.
@@ -289,109 +208,16 @@ pub(super) enum Command {
         root: PathBuf,
     },
     /// Print the resolved dependency closure as a tree.
-    Tree {
-        /// Root TeX file to scan.
-        root: PathBuf,
-        #[arg(long)]
-        tlpdb: Option<PathBuf>,
-        #[arg(long)]
-        tlpdb_url: Option<String>,
-        /// Select the rolling registry (`latest`) or an immutable dated
-        /// Registry Snapshot (`YYYY-MM-DD`).
-        #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
-        remote: Option<RemoteSelector>,
-    },
+    Tree(TreeArgs),
     /// Explain why a provider is in the closure (its dependency chains).
-    Why {
-        /// Root TeX file to scan.
-        root: PathBuf,
-        /// Provider (tlpdb package) to explain, e.g. `graphics`.
-        provider: String,
-        #[arg(long)]
-        tlpdb: Option<PathBuf>,
-        #[arg(long)]
-        tlpdb_url: Option<String>,
-        /// Select the rolling registry (`latest`) or an immutable dated
-        /// Registry Snapshot (`YYYY-MM-DD`).
-        #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
-        remote: Option<RemoteSelector>,
-    },
+    Why(WhyArgs),
     /// Resolve scanned packages against a TeX Live package database (tlpdb).
-    Resolve {
-        /// Root TeX file to scan.
-        root: PathBuf,
-        /// Path to texlive.tlpdb. Auto-detected from the local TeX Live if omitted.
-        #[arg(long)]
-        tlpdb: Option<PathBuf>,
-        /// URL of a tlnet texlive.tlpdb(.xz) to fetch and cache instead of the
-        /// local install. Carries container checksums the local tlpdb lacks.
-        #[arg(long)]
-        tlpdb_url: Option<String>,
-        /// Select the rolling registry (`latest`) or an immutable dated
-        /// Registry Snapshot (`YYYY-MM-DD`).
-        #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
-        remote: Option<RemoteSelector>,
-        /// Write the resolved lockfile instead of printing it.
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    Resolve(ResolveArgs),
     /// Reproduce an existing lock's closure into a TEXMF tree, verifying each
     /// provider's integrity (fails on drift).
-    Install {
-        /// Lockfile to install from.
-        #[arg(long, default_value = "pqty.lock")]
-        lock: PathBuf,
-        /// Content-addressable store directory. Defaults to the user cache dir.
-        #[arg(long)]
-        store: Option<PathBuf>,
-        /// Output TEXMF tree to populate.
-        #[arg(short = 'd', long, default_value = "pqty-texmf")]
-        out: PathBuf,
-        /// How to place files in the TEXMF tree from the store.
-        #[arg(long, value_enum, default_value_t = LinkMode::Copy)]
-        link: LinkMode,
-        /// Skip store verification and replacement when the tree already
-        /// carries this lock's environment fingerprint and every locked file.
-        /// For build loops that own the tree; omit it to re-verify.
-        #[arg(long)]
-        reuse_matching_tree: bool,
-    },
+    Install(InstallArgs),
     /// Resolve and hash a complete package closure into a deterministic lockfile.
-    Lock {
-        /// Root TeX file to scan.
-        root: PathBuf,
-        /// Path to texlive.tlpdb. Auto-detected from the local TeX Live if omitted.
-        #[arg(long)]
-        tlpdb: Option<PathBuf>,
-        /// Fetch metadata + containers from this tlnet URL instead of the local
-        /// install.
-        #[arg(long)]
-        tlpdb_url: Option<String>,
-        /// Select the rolling registry (`latest`) or an immutable dated
-        /// Registry Snapshot (`YYYY-MM-DD`).
-        #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
-        remote: Option<RemoteSelector>,
-        /// Require an exact runtime file in addition to source-discovered
-        /// packages. May be repeated by toolchain/build-system consumers.
-        #[arg(long = "require-file")]
-        required_files: Vec<String>,
-        /// Require a registry provider in addition to source-discovered
-        /// packages. May be repeated; pqty remains unaware of why it is needed.
-        #[arg(long = "require-provider")]
-        required_providers: Vec<String>,
-        /// Require a canonical `AddHyphen` language name or synonym. May be repeated.
-        #[arg(long = "require-language")]
-        required_languages: Vec<String>,
-        /// Expected SHA-256 of the decompressed tlpdb metadata.
-        #[arg(long)]
-        tlpdb_sha256: Option<String>,
-        /// Content-addressable store directory. Defaults to the user cache dir.
-        #[arg(long)]
-        store: Option<PathBuf>,
-        /// Lockfile output path.
-        #[arg(short, long, default_value = "pqty.lock")]
-        output: PathBuf,
-    },
+    Lock(LockArgs),
     /// Print the engine-neutral environment manifest represented by a lock.
     Env {
         /// Fully materialized lockfile.
@@ -411,55 +237,268 @@ pub(super) enum Command {
         trace: PathBuf,
     },
     /// Add package providers discovered by a runtime trace to an exact lock.
-    Converge {
-        /// Fully materialized lockfile to update.
-        #[arg(long, default_value = "pqty.lock")]
-        lock: PathBuf,
-        /// JSON trace in the `pqty.trace/v1` format.
-        #[arg(long)]
-        trace: PathBuf,
-        /// Path to the exact texlive.tlpdb used by the lock. By default pqty
-        /// reloads the registry recorded in the lock.
-        #[arg(long, conflicts_with = "tlpdb_url")]
-        tlpdb: Option<PathBuf>,
-        /// URL of the exact tlnet texlive.tlpdb(.xz) used by the lock. By
-        /// default pqty reloads the registry recorded in the lock.
-        #[arg(long, conflicts_with = "tlpdb")]
-        tlpdb_url: Option<String>,
-        /// Content-addressable store directory. Defaults to the user cache dir.
-        #[arg(long)]
-        store: Option<PathBuf>,
-        /// Write the converged lock here. Defaults to updating `--lock`.
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    Converge(ConvergeArgs),
     /// Add generic runtime files/providers to an exact lock.
-    Require {
-        /// Fully materialized lockfile to extend.
-        #[arg(long, default_value = "pqty.lock")]
-        lock: PathBuf,
-        /// Runtime filename or normalized TDS path to require. May be repeated.
-        #[arg(long = "file")]
-        files: Vec<String>,
-        /// Registry provider to require. May be repeated.
-        #[arg(long = "provider")]
-        providers: Vec<String>,
-        /// Canonical `AddHyphen` language name or synonym. May be repeated.
-        #[arg(long = "language")]
-        languages: Vec<String>,
-        /// Path to the exact texlive.tlpdb used by the lock.
-        #[arg(long, conflicts_with = "tlpdb_url")]
-        tlpdb: Option<PathBuf>,
-        /// URL of the exact tlnet texlive.tlpdb used by the lock.
-        #[arg(long, conflicts_with = "tlpdb")]
-        tlpdb_url: Option<String>,
-        /// Content-addressable store directory. Defaults to the user cache dir.
-        #[arg(long)]
-        store: Option<PathBuf>,
-        /// Write the extended lock here. Defaults to updating `--lock`.
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-    },
+    Require(RequireArgs),
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub(super) struct RegistryArgs {
+    #[command(subcommand)]
+    pub(super) action: Option<RegistryAction>,
+    #[arg(long)]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) remote: Option<RemoteSelector>,
+    #[arg(long)]
+    pub(super) tlpdb_sha256: Option<String>,
+    /// Include runtime filename ownership for a host's snapshot-bound lookup cache.
+    #[arg(long)]
+    pub(super) runtime_files: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct PackageArgs {
+    /// Registry provider name, mutually exclusive with --file.
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    pub(super) provider: Option<String>,
+    /// Exact TDS path or literal basename with unique registry ownership.
+    #[arg(
+        long,
+        required_unless_present = "provider",
+        conflicts_with = "provider"
+    )]
+    pub(super) file: Option<String>,
+    #[arg(long, conflicts_with = "tlpdb_url")]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) tlpdb_url: Option<String>,
+    #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
+    pub(super) remote: Option<RemoteSelector>,
+    /// Expected SHA-256 of the decompressed registry metadata.
+    #[arg(long)]
+    pub(super) tlpdb_sha256: Option<String>,
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct MirrorArgs {
+    #[arg(long, conflicts_with = "tlpdb_url")]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) tlpdb_url: Option<String>,
+    #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
+    pub(super) remote: Option<RemoteSelector>,
+    #[arg(long)]
+    pub(super) tlpdb_sha256: Option<String>,
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    /// Root for public objects, provider manifests and completion catalogs.
+    #[arg(short, long)]
+    pub(super) output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct PackageFileArgs {
+    #[arg(long)]
+    pub(super) manifest: PathBuf,
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    #[arg(long)]
+    pub(super) path: String,
+    #[arg(short, long)]
+    pub(super) output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct FontMapsArgs {
+    #[arg(long, default_value = "pqty.lock")]
+    pub(super) lock: PathBuf,
+    #[arg(long, conflicts_with = "tlpdb_url")]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) tlpdb_url: Option<String>,
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct LanguagesArgs {
+    /// Optional lock binding the query to its exact registry snapshot.
+    #[arg(long)]
+    pub(super) lock: Option<PathBuf>,
+    #[arg(long = "language", required = true)]
+    pub(super) languages: Vec<String>,
+    #[arg(long, conflicts_with = "tlpdb_url")]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) tlpdb_url: Option<String>,
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct TreeArgs {
+    /// Root TeX file to scan.
+    pub(super) root: PathBuf,
+    #[arg(long)]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long)]
+    pub(super) tlpdb_url: Option<String>,
+    /// Select the rolling registry (`latest`) or an immutable dated
+    /// Registry Snapshot (`YYYY-MM-DD`).
+    #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
+    pub(super) remote: Option<RemoteSelector>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct WhyArgs {
+    /// Root TeX file to scan.
+    pub(super) root: PathBuf,
+    /// Provider (tlpdb package) to explain, e.g. `graphics`.
+    pub(super) provider: String,
+    #[arg(long)]
+    pub(super) tlpdb: Option<PathBuf>,
+    #[arg(long)]
+    pub(super) tlpdb_url: Option<String>,
+    /// Select the rolling registry (`latest`) or an immutable dated
+    /// Registry Snapshot (`YYYY-MM-DD`).
+    #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
+    pub(super) remote: Option<RemoteSelector>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct ResolveArgs {
+    /// Root TeX file to scan.
+    pub(super) root: PathBuf,
+    /// Path to texlive.tlpdb. Auto-detected from the local TeX Live if omitted.
+    #[arg(long)]
+    pub(super) tlpdb: Option<PathBuf>,
+    /// URL of a tlnet texlive.tlpdb(.xz) to fetch and cache instead of the
+    /// local install. Carries container checksums the local tlpdb lacks.
+    #[arg(long)]
+    pub(super) tlpdb_url: Option<String>,
+    /// Select the rolling registry (`latest`) or an immutable dated
+    /// Registry Snapshot (`YYYY-MM-DD`).
+    #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
+    pub(super) remote: Option<RemoteSelector>,
+    /// Write the resolved lockfile instead of printing it.
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct InstallArgs {
+    /// Lockfile to install from.
+    #[arg(long, default_value = "pqty.lock")]
+    pub(super) lock: PathBuf,
+    /// Content-addressable store directory. Defaults to the user cache dir.
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    /// Output TEXMF tree to populate.
+    #[arg(short = 'd', long, default_value = "pqty-texmf")]
+    pub(super) out: PathBuf,
+    /// How to place files in the TEXMF tree from the store.
+    #[arg(long, value_enum, default_value_t = LinkMode::Copy)]
+    pub(super) link: LinkMode,
+    /// Skip store verification and replacement when the tree already
+    /// carries this lock's environment fingerprint and every locked file.
+    /// For build loops that own the tree; omit it to re-verify.
+    #[arg(long)]
+    pub(super) reuse_matching_tree: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct LockArgs {
+    /// Root TeX file to scan.
+    pub(super) root: PathBuf,
+    /// Path to texlive.tlpdb. Auto-detected from the local TeX Live if omitted.
+    #[arg(long)]
+    pub(super) tlpdb: Option<PathBuf>,
+    /// Fetch metadata + containers from this tlnet URL instead of the local
+    /// install.
+    #[arg(long)]
+    pub(super) tlpdb_url: Option<String>,
+    /// Select the rolling registry (`latest`) or an immutable dated
+    /// Registry Snapshot (`YYYY-MM-DD`).
+    #[arg(long, value_name = "latest|YYYY-MM-DD", conflicts_with_all = ["tlpdb", "tlpdb_url"])]
+    pub(super) remote: Option<RemoteSelector>,
+    /// Require an exact runtime file in addition to source-discovered
+    /// packages. May be repeated by toolchain/build-system consumers.
+    #[arg(long = "require-file")]
+    pub(super) required_files: Vec<String>,
+    /// Require a registry provider in addition to source-discovered
+    /// packages. May be repeated; pqty remains unaware of why it is needed.
+    #[arg(long = "require-provider")]
+    pub(super) required_providers: Vec<String>,
+    /// Require a canonical `AddHyphen` language name or synonym. May be repeated.
+    #[arg(long = "require-language")]
+    pub(super) required_languages: Vec<String>,
+    /// Expected SHA-256 of the decompressed tlpdb metadata.
+    #[arg(long)]
+    pub(super) tlpdb_sha256: Option<String>,
+    /// Content-addressable store directory. Defaults to the user cache dir.
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    /// Lockfile output path.
+    #[arg(short, long, default_value = "pqty.lock")]
+    pub(super) output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct ConvergeArgs {
+    /// Fully materialized lockfile to update.
+    #[arg(long, default_value = "pqty.lock")]
+    pub(super) lock: PathBuf,
+    /// JSON trace in the `pqty.trace/v1` format.
+    #[arg(long)]
+    pub(super) trace: PathBuf,
+    /// Path to the exact texlive.tlpdb used by the lock. By default pqty
+    /// reloads the registry recorded in the lock.
+    #[arg(long, conflicts_with = "tlpdb_url")]
+    pub(super) tlpdb: Option<PathBuf>,
+    /// URL of the exact tlnet texlive.tlpdb(.xz) used by the lock. By
+    /// default pqty reloads the registry recorded in the lock.
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) tlpdb_url: Option<String>,
+    /// Content-addressable store directory. Defaults to the user cache dir.
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    /// Write the converged lock here. Defaults to updating `--lock`.
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct RequireArgs {
+    /// Fully materialized lockfile to extend.
+    #[arg(long, default_value = "pqty.lock")]
+    pub(super) lock: PathBuf,
+    /// Runtime filename or normalized TDS path to require. May be repeated.
+    #[arg(long = "file")]
+    pub(super) files: Vec<String>,
+    /// Registry provider to require. May be repeated.
+    #[arg(long = "provider")]
+    pub(super) providers: Vec<String>,
+    /// Canonical `AddHyphen` language name or synonym. May be repeated.
+    #[arg(long = "language")]
+    pub(super) languages: Vec<String>,
+    /// Path to the exact texlive.tlpdb used by the lock.
+    #[arg(long, conflicts_with = "tlpdb_url")]
+    pub(super) tlpdb: Option<PathBuf>,
+    /// URL of the exact tlnet texlive.tlpdb used by the lock.
+    #[arg(long, conflicts_with = "tlpdb")]
+    pub(super) tlpdb_url: Option<String>,
+    /// Content-addressable store directory. Defaults to the user cache dir.
+    #[arg(long)]
+    pub(super) store: Option<PathBuf>,
+    /// Write the extended lock here. Defaults to updating `--lock`.
+    #[arg(short, long)]
+    pub(super) output: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]

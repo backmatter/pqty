@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{
     CONVERGENCE_REPORT_SCHEMA, ENVIRONMENT_SCHEMA, LOCK_SCHEMA, PROGRESS_SCHEMA,
@@ -9,24 +9,23 @@ use crate::{
     clippy::struct_excessive_bools,
     reason = "Protocol flags advertise independent features, not alternative states."
 )]
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Serialize)]
 pub(crate) struct Capabilities {
-    pub(crate) schema: String,
-    pub(crate) version: String,
-    pub(crate) lock_schema: String,
-    pub(crate) environment_schema: String,
-    pub(crate) trace_schema: String,
-    pub(crate) trace_report_schema: String,
-    pub(crate) convergence_report_schema: String,
-    pub(crate) progress_schema: String,
-    pub(crate) bundle_schema: String,
-    pub(crate) languages_schema: String,
-    pub(crate) file_manifest_schema: String,
-    pub(crate) font_maps_schema: String,
+    pub(crate) schema: &'static str,
+    pub(crate) version: &'static str,
+    pub(crate) lock_schema: &'static str,
+    pub(crate) environment_schema: &'static str,
+    pub(crate) trace_schema: &'static str,
+    pub(crate) trace_report_schema: &'static str,
+    pub(crate) convergence_report_schema: &'static str,
+    pub(crate) progress_schema: &'static str,
+    pub(crate) bundle_schema: &'static str,
+    pub(crate) languages_schema: &'static str,
+    pub(crate) file_manifest_schema: &'static str,
+    pub(crate) font_maps_schema: &'static str,
     pub(crate) language_requirements: bool,
     pub(crate) file_export: bool,
-    pub(crate) package_schema: String,
+    pub(crate) package_schema: &'static str,
     pub(crate) package_mirror: bool,
     /// `install --reuse-matching-tree` is available.
     pub(crate) install_reuse_matching_tree: bool,
@@ -38,23 +37,23 @@ pub(crate) struct Capabilities {
 impl Capabilities {
     pub(crate) fn current() -> Self {
         Self {
-            schema: "pqty.capabilities/v1".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            lock_schema: LOCK_SCHEMA.to_string(),
-            environment_schema: ENVIRONMENT_SCHEMA.to_string(),
-            trace_schema: TRACE_SCHEMA.to_string(),
-            trace_report_schema: TRACE_REPORT_SCHEMA.to_string(),
-            convergence_report_schema: CONVERGENCE_REPORT_SCHEMA.to_string(),
-            progress_schema: PROGRESS_SCHEMA.to_string(),
-            bundle_schema: crate::BUNDLE_SCHEMA.to_string(),
+            schema: "pqty.capabilities/v1",
+            version: env!("CARGO_PKG_VERSION"),
+            lock_schema: LOCK_SCHEMA,
+            environment_schema: ENVIRONMENT_SCHEMA,
+            trace_schema: TRACE_SCHEMA,
+            trace_report_schema: TRACE_REPORT_SCHEMA,
+            convergence_report_schema: CONVERGENCE_REPORT_SCHEMA,
+            progress_schema: PROGRESS_SCHEMA,
+            bundle_schema: crate::BUNDLE_SCHEMA,
             install_reuse_matching_tree: true,
             registry_index: true,
-            languages_schema: crate::LANGUAGES_SCHEMA.to_string(),
-            file_manifest_schema: crate::FILE_MANIFEST_SCHEMA.to_string(),
-            font_maps_schema: crate::FONT_MAPS_SCHEMA.to_string(),
+            languages_schema: crate::LANGUAGES_SCHEMA,
+            file_manifest_schema: crate::FILE_MANIFEST_SCHEMA,
+            font_maps_schema: crate::FONT_MAPS_SCHEMA,
             language_requirements: true,
             file_export: true,
-            package_schema: crate::PACKAGE_SCHEMA.to_string(),
+            package_schema: crate::PACKAGE_SCHEMA,
             package_mirror: true,
         }
     }
