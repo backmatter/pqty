@@ -323,7 +323,11 @@ fn run_resolution_commands(root: &Path, tlpdb: &Path) -> (PathBuf, PathBuf) {
     let mut why = pqty(root);
     why.args(["why", "main.tex", "foo"]);
     arg_path(&mut why, "--tlpdb", tlpdb);
-    assert!(String::from_utf8_lossy(&run_ok(&mut why).stdout).contains("foo"));
+    // The provider can also answer a class or a style, so no command is named.
+    assert_eq!(
+        String::from_utf8_lossy(&run_ok(&mut why).stdout),
+        "foo  (tlrev:1)\n  ↑ requested directly (foo)\n"
+    );
 
     let resolved_lock = root.join("resolved.lock");
     let mut resolve = pqty(root);
