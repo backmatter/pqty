@@ -1,9 +1,10 @@
 use crate::store::http::read_file_bounded;
 use crate::store::object::{
     STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, emit_artifact_download_plan,
-    emit_container_download_plan, load_store_manifest, make_read_only, matches_file_index,
-    matches_package_digest, package_digest, quarantine_store_entry, store_manifest_path,
-    store_object_path, stored_files, unpack_provider, write_store_manifest,
+    emit_container_download_plan, load_store_manifest, load_undamaged_manifest, make_read_only,
+    matches_file_index, matches_package_digest, package_digest, quarantine_store_entry,
+    require_locked_files, store_manifest_path, store_object_path, stored_files, unpack_provider,
+    write_store_manifest,
 };
 use crate::store::stream::digest_file;
 use crate::store::transaction::{FileGuard, Installation};
@@ -269,7 +270,7 @@ fn inspect_stored_provider(
     if !path.is_file() {
         return Ok(StoredProviderState::Missing);
     }
-    let manifest = match load_store_manifest(store_dir, entry) {
+    let manifest = match load_undamaged_manifest(store_dir, entry) {
         Ok(manifest) => manifest,
         Err(error) => {
             let reason = error.to_string();
@@ -277,6 +278,7 @@ fn inspect_stored_provider(
             return Ok(StoredProviderState::Corrupt { evidence, reason });
         }
     };
+    require_locked_files(&manifest, entry)?;
     for file in &manifest.files {
         let digest = stored_file_digest(&file.digest)?;
         let path = store_object_path(store_dir, digest);
