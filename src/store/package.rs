@@ -5,12 +5,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::object::{materialize_provider, provider_integrity, stored_files};
-use super::{MaterializeReport, PackageByteSource, file_export::copy_object};
+use super::{
+    MaterializeReport, PackageByteSource,
+    file_export::{copy_object, export_outside_store},
+};
 use crate::{
     MAX_ARCHIVE_ENTRY_BYTES, MAX_CONTAINER_EXPANDED_BYTES, MAX_PROVIDER_RUNFILES, ManifestFile,
-    PackageRegistry, PqtyError, Registry, atomic_write, normalize_runfile, publish_file,
-    resolved_from, resource_kind, temporary_file, usable_parent, validate_provider_identifier,
-    validate_tds_path,
+    PackageRegistry, PqtyError, Registry, atomic_write, normalize_runfile, resolved_from,
+    resource_kind, usable_parent, validate_provider_identifier, validate_tds_path,
 };
 
 /// Schema for a verified provider prepared without any project source.
@@ -351,17 +353,9 @@ pub fn export_package_file(
     path: &str,
     output: &Path,
 ) -> Result<ManifestFile, PqtyError> {
-    let parent = fs::canonicalize(usable_parent(output)).map_err(PqtyError::io(output))?;
-    let root = fs::canonicalize(store).map_err(PqtyError::io(store))?;
-    if parent.starts_with(root) {
-        return Err(PqtyError::usage(
-            "package export output must be outside the store",
-        ));
-    }
-    let mut file = temporary_file(output, "package-file")?;
-    let metadata = copy_file(manifest, store, path, &mut file, false)?;
-    publish_file(file, output)?;
-    Ok(metadata)
+    export_outside_store(store, output, |file| {
+        copy_file(manifest, store, path, file, false)
+    })
 }
 
 #[cfg(test)]
