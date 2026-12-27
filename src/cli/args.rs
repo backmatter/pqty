@@ -345,9 +345,9 @@ pub(super) struct LanguagesArgs {
 pub(super) struct TreeArgs {
     /// Root TeX file to scan.
     pub(super) root: PathBuf,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb_url")]
     pub(super) tlpdb: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb")]
     pub(super) tlpdb_url: Option<String>,
     /// Select the rolling registry (`latest`) or an immutable dated
     /// Registry Snapshot (`YYYY-MM-DD`).
@@ -361,9 +361,9 @@ pub(super) struct WhyArgs {
     pub(super) root: PathBuf,
     /// Provider (tlpdb package) to explain, e.g. `graphics`.
     pub(super) provider: String,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb_url")]
     pub(super) tlpdb: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb")]
     pub(super) tlpdb_url: Option<String>,
     /// Select the rolling registry (`latest`) or an immutable dated
     /// Registry Snapshot (`YYYY-MM-DD`).
@@ -376,11 +376,11 @@ pub(super) struct ResolveArgs {
     /// Root TeX file to scan.
     pub(super) root: PathBuf,
     /// Path to texlive.tlpdb. Auto-detected from the local TeX Live if omitted.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb_url")]
     pub(super) tlpdb: Option<PathBuf>,
     /// URL of a tlnet texlive.tlpdb(.xz) to fetch and cache instead of the
     /// local install. Carries container checksums the local tlpdb lacks.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb")]
     pub(super) tlpdb_url: Option<String>,
     /// Select the rolling registry (`latest`) or an immutable dated
     /// Registry Snapshot (`YYYY-MM-DD`).
@@ -417,11 +417,11 @@ pub(super) struct LockArgs {
     /// Root TeX file to scan.
     pub(super) root: PathBuf,
     /// Path to texlive.tlpdb. Auto-detected from the local TeX Live if omitted.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb_url")]
     pub(super) tlpdb: Option<PathBuf>,
     /// Fetch metadata + containers from this tlnet URL instead of the local
     /// install.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tlpdb")]
     pub(super) tlpdb_url: Option<String>,
     /// Select the rolling registry (`latest`) or an immutable dated
     /// Registry Snapshot (`YYYY-MM-DD`).

@@ -1,7 +1,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use clap::Parser as _;
 
-use crate::cli::args::RemoteSelector;
+use crate::cli::args::{Cli, RemoteSelector};
 use crate::cli::command::{refresh_existing_lock, registry_selection_matches};
 use crate::tests::scan_main;
 use crate::{
@@ -193,4 +194,25 @@ fn exact_lock_reuse_requires_the_same_dated_snapshot() {
         ..same
     };
     assert!(!registry_selection_matches(&lock, Some(&different), None));
+}
+
+#[test]
+fn a_command_takes_one_texlive_database() {
+    for command in [
+        &["tree", "main.tex"][..],
+        &["why", "main.tex", "foo"],
+        &["resolve", "main.tex"],
+        &["lock", "main.tex"],
+        &["package", "--provider", "foo"],
+        &["mirror", "--output", "mirror"],
+        &["font-maps"],
+        &["languages", "--language", "demo"],
+        &["converge", "--trace", "trace.json"],
+        &["require", "--file", "foo.sty"],
+    ] {
+        let one = [&["pqty"][..], command, &["--tlpdb", "texlive.tlpdb"]].concat();
+        Cli::try_parse_from(&one).unwrap();
+        let both = [&one[..], &["--tlpdb-url", "https://example.invalid"]].concat();
+        assert!(Cli::try_parse_from(&both).is_err(), "{both:?}");
+    }
 }
