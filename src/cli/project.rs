@@ -7,6 +7,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::cli::index::RegistrySelection;
 use crate::publish::Compatibility;
+use crate::registry::basename;
 use crate::{PackageRequest, PqtyError, Release, ReleaseOrigin, atomic_write};
 
 const CONFIG: &str = "pqty.toml";
@@ -82,7 +83,7 @@ pub(super) fn remove(names: &[String]) -> Result<(), PqtyError> {
         let packages = table(config, "packages")?;
         for name in names {
             if packages.remove(name).is_none() {
-                return Err(usage(format!("{CONFIG} does not select {name}")));
+                return Err(PqtyError::usage(format!("{CONFIG} does not select {name}")));
             }
         }
         Ok(())
@@ -159,7 +160,7 @@ pub(super) fn search(selection: &RegistrySelection, query: &str) -> Result<(), P
         older += 1;
     }
     match total {
-        0 if older == 0 => Err(usage(format!("no package matches {query}"))),
+        0 if older == 0 => Err(PqtyError::usage(format!("no package matches {query}"))),
         0..=25 => Ok(()),
         _ => {
             println!("... and {} more", total - 25);
@@ -172,7 +173,7 @@ pub(super) fn search(selection: &RegistrySelection, query: &str) -> Result<(), P
 fn rank(name: &str, release: &Release, query: &str) -> Option<u8> {
     let ships = || {
         release.files.iter().any(|path| {
-            let file = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+            let file = basename(path).to_lowercase();
             file == query || (is_loadable(&file) && stem(&file) == query)
         })
     };
@@ -281,16 +282,11 @@ fn edit(change: impl FnOnce(&mut DocumentMut) -> Result<(), PqtyError>) -> Resul
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-        Err(source) => {
-            return Err(PqtyError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+        Err(error) => return Err(PqtyError::io(path)(error)),
     };
     let mut config = text
         .parse::<DocumentMut>()
-        .map_err(|error| usage(format!("{CONFIG}: {error}")))?;
+        .map_err(|error| PqtyError::usage(format!("{CONFIG}: {error}")))?;
     change(&mut config)?;
     atomic_write(path, config.to_string().as_bytes())
 }
@@ -300,9 +296,5 @@ fn table<'a>(config: &'a mut DocumentMut, name: &str) -> Result<&'a mut Table, P
         .entry(name)
         .or_insert_with(|| Item::Table(Table::new()))
         .as_table_mut()
-        .ok_or_else(|| usage(format!("{CONFIG}: `{name}` must be a [{name}] table")))
-}
-
-fn usage(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
+        .ok_or_else(|| PqtyError::usage(format!("{CONFIG}: `{name}` must be a [{name}] table")))
 }
