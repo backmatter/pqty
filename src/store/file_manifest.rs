@@ -57,13 +57,15 @@ impl FileManifest {
     /// Returns an error for incomplete, altered, or incompatible artifacts.
     pub fn validate(&self, lock: &LockFile) -> Result<(), PqtyError> {
         if self.schema != FILE_MANIFEST_SCHEMA || self.files.len() > MAX_CLOSURE_RUNFILES {
-            return Err(invalid("unsupported or oversized package-file manifest"));
+            return Err(PqtyError::usage(
+                "unsupported or oversized package-file manifest",
+            ));
         }
         let environment = ResolvedEnvironment::from_lock(lock)?;
         if self.environment_fingerprint != environment.fingerprint
             || self.files.len() != environment.files.len()
         {
-            return Err(invalid(
+            return Err(PqtyError::usage(
                 "package-file manifest differs from its locked environment",
             ));
         }
@@ -74,7 +76,7 @@ impl FileManifest {
                 || file.owner != expected.owner
                 || file.kind != expected.kind
             {
-                return Err(invalid(
+                return Err(PqtyError::usage(
                     "package-file manifest path, ownership, kind, or order differs from its lock",
                 ));
             }
@@ -90,13 +92,15 @@ impl FileManifest {
                 .remove(provider.provider.as_str())
                 .unwrap_or_default();
             if hex::encode(provider_manifest_digest(&files)?) != package_digest(provider)? {
-                return Err(invalid(
+                return Err(PqtyError::usage(
                     "package-file manifest digests differ from locked provider integrity",
                 ));
             }
         }
         if self.fingerprint != self.compute_fingerprint()? {
-            return Err(invalid("package-file manifest fingerprint mismatch"));
+            return Err(PqtyError::usage(
+                "package-file manifest fingerprint mismatch",
+            ));
         }
         Ok(())
     }
@@ -134,7 +138,7 @@ impl Write for HashWriter {
 pub fn export_file_manifest(lock: &LockFile, store: &Path) -> Result<FileManifest, PqtyError> {
     let environment = ResolvedEnvironment::from_lock(lock)?;
     if environment.files.len() > MAX_CLOSURE_RUNFILES {
-        return Err(invalid(
+        return Err(PqtyError::usage(
             "package-file manifest exceeds the file count limit",
         ));
     }
@@ -166,7 +170,7 @@ pub fn export_file_manifest(lock: &LockFile, store: &Path) -> Result<FileManifes
             .map(|file| {
                 let (digest, size) = files
                     .remove(&file.tds_path)
-                    .ok_or_else(|| invalid("verified store is missing a locked file"))?;
+                    .ok_or_else(|| PqtyError::usage("verified store is missing a locked file"))?;
                 Ok(ManifestFile {
                     tds_path: file.tds_path,
                     owner: file.owner,
@@ -183,27 +187,18 @@ pub fn export_file_manifest(lock: &LockFile, store: &Path) -> Result<FileManifes
 
 fn verify_object(path: &Path, expected: &str) -> Result<u64, PqtyError> {
     if !std::fs::symlink_metadata(path)
-        .map_err(|source| PqtyError::Io {
-            path: path.to_owned(),
-            source,
-        })?
+        .map_err(PqtyError::io(path))?
         .is_file()
     {
-        return Err(invalid("package store object is not a regular file"));
+        return Err(PqtyError::usage(
+            "package store object is not a regular file",
+        ));
     }
-    let mut file = File::open(path).map_err(|source| PqtyError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    if !file
-        .metadata()
-        .map_err(|source| PqtyError::Io {
-            path: path.to_owned(),
-            source,
-        })?
-        .is_file()
-    {
-        return Err(invalid("package store object is not a regular file"));
+    let mut file = File::open(path).map_err(PqtyError::io(path))?;
+    if !file.metadata().map_err(PqtyError::io(path))?.is_file() {
+        return Err(PqtyError::usage(
+            "package store object is not a regular file",
+        ));
     }
     let (actual, total) = super::stream::copy_hashed(
         &mut file,
@@ -212,7 +207,7 @@ fn verify_object(path: &Path, expected: &str) -> Result<u64, PqtyError> {
         path,
     )?;
     if actual != expected {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "corrupt content-addressed store object {}",
             path.display()
         )));
@@ -222,14 +217,10 @@ fn verify_object(path: &Path, expected: &str) -> Result<u64, PqtyError> {
 
 fn account_size(total: &mut u64, size: u64) -> Result<(), PqtyError> {
     if size > MAX_ARCHIVE_ENTRY_BYTES || size > MAX_CLOSURE_EXPANDED_BYTES.saturating_sub(*total) {
-        return Err(invalid(
+        return Err(PqtyError::usage(
             "package-file manifest exceeds supported byte limits",
         ));
     }
     *total += size;
     Ok(())
-}
-
-fn invalid(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }

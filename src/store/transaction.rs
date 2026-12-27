@@ -29,15 +29,15 @@ impl FileGuard {
             .read(true)
             .write(true)
             .open(path)
-            .map_err(|source| error(path, source))?;
+            .map_err(PqtyError::io(path))?;
         // The kernel sleeps while another process owns this lock, and releases
         // it if the owner exits. Never remove the file: waiters share its inode.
-        file.lock().map_err(|source| error(path, source))?;
+        file.lock().map_err(PqtyError::io(path))?;
         Ok(Self(file))
     }
 
     pub fn store(store: &Path) -> Result<Self, PqtyError> {
-        fs::create_dir_all(store).map_err(|source| error(store, source))?;
+        fs::create_dir_all(store).map_err(PqtyError::io(store))?;
         Self::acquire(&store.join(".pqty-store.lock"))
     }
 }
@@ -60,7 +60,7 @@ impl Installation {
     pub fn acquire(destination: &Path) -> Result<Self, PqtyError> {
         let parent = usable_parent(destination)
             .canonicalize()
-            .map_err(|source| error(destination, source))?;
+            .map_err(PqtyError::io(destination))?;
         let name = destination.file_name().ok_or_else(|| {
             PqtyError::Usage(format!(
                 "TEXMF output must name a concrete directory: {}",
@@ -74,11 +74,9 @@ impl Installation {
         match fs::create_dir(&root) {
             Ok(()) => {}
             Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(error(&root, source)),
+            Err(source) => return Err(PqtyError::io(&root)(source)),
         }
-        let metadata = root
-            .symlink_metadata()
-            .map_err(|source| error(&root, source))?;
+        let metadata = root.symlink_metadata().map_err(PqtyError::io(&root))?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(PqtyError::Usage(format!(
                 "invalid pqty transaction directory: {}",
@@ -92,8 +90,8 @@ impl Installation {
             Err(source) if source.kind() == io::ErrorKind::NotFound => {
                 // A process can exit between creating the directory and writing
                 // its owner record. Only an otherwise empty directory is safe.
-                for entry in fs::read_dir(&root).map_err(|source| error(&root, source))? {
-                    let entry = entry.map_err(|source| error(&root, source))?;
+                for entry in fs::read_dir(&root).map_err(PqtyError::io(&root))? {
+                    let entry = entry.map_err(PqtyError::io(&root))?;
                     if entry.file_name() != "lock" {
                         return Err(PqtyError::Usage(format!(
                             "transaction directory not owned by pqty: {}",
@@ -105,10 +103,10 @@ impl Installation {
                     .write(true)
                     .create_new(true)
                     .open(&owner)
-                    .map_err(|source| error(&owner, source))?;
+                    .map_err(PqtyError::io(&owner))?;
                 file.write_all(OWNER)
                     .and_then(|()| file.sync_all())
-                    .map_err(|source| error(&owner, source))?;
+                    .map_err(PqtyError::io(&owner))?;
                 sync_directory(&root)?;
             }
             Ok(_) => {
@@ -117,7 +115,7 @@ impl Installation {
                     owner.display()
                 )));
             }
-            Err(source) => return Err(error(&owner, source)),
+            Err(source) => return Err(PqtyError::io(&owner)(source)),
         }
         let installation = Self {
             _guard: guard,
@@ -135,12 +133,12 @@ impl Installation {
         if self
             .previous
             .try_exists()
-            .map_err(|source| error(&self.previous, source))?
+            .map_err(PqtyError::io(&self.previous))?
         {
             if self
                 .destination
                 .try_exists()
-                .map_err(|source| error(&self.destination, source))?
+                .map_err(PqtyError::io(&self.destination))?
             {
                 // Cleanup may have been interrupted after removing the backup's
                 // marker. A complete active destination wins over that debris.
@@ -148,7 +146,7 @@ impl Installation {
             } else {
                 ensure_replaceable_destination(&self.previous)?;
                 fs::rename(&self.previous, &self.destination)
-                    .map_err(|source| error(&self.destination, source))?;
+                    .map_err(PqtyError::io(&self.destination))?;
                 self.sync()?;
             }
         }
@@ -166,17 +164,13 @@ impl Installation {
         let existing = self
             .destination
             .try_exists()
-            .map_err(|source| error(&self.destination, source))?;
+            .map_err(PqtyError::io(&self.destination))?;
         if existing {
             fs::rename(&self.destination, &self.previous)
-                .map_err(|source| error(&self.destination, source))?;
+                .map_err(PqtyError::io(&self.destination))?;
             if let Err(error) = self.sync() {
-                fs::rename(&self.previous, &self.destination).map_err(|source| {
-                    crate::PqtyError::Io {
-                        path: self.destination.clone(),
-                        source,
-                    }
-                })?;
+                fs::rename(&self.previous, &self.destination)
+                    .map_err(PqtyError::io(&self.destination))?;
                 return Err(error);
             }
         }
@@ -185,10 +179,10 @@ impl Installation {
             // owner will retry recovery before doing any other work.
             if existing {
                 fs::rename(&self.previous, &self.destination)
-                    .map_err(|source| error(&self.destination, source))?;
+                    .map_err(PqtyError::io(&self.destination))?;
                 self.sync()?;
             }
-            return Err(error(&self.destination, source));
+            return Err(PqtyError::io(&self.destination)(source));
         }
         self.sync()?;
         if existing {
@@ -198,16 +192,14 @@ impl Installation {
     }
 
     fn remove(path: &Path) -> Result<(), PqtyError> {
-        let metadata = path
-            .symlink_metadata()
-            .map_err(|source| error(path, source))?;
+        let metadata = path.symlink_metadata().map_err(PqtyError::io(path))?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(PqtyError::Usage(format!(
                 "invalid pqty transaction tree: {}",
                 path.display()
             )));
         }
-        remove_materialized_tree(path).map_err(|source| error(path, source))
+        remove_materialized_tree(path).map_err(PqtyError::io(path))
     }
 
     fn sync(&self) -> Result<(), PqtyError> {
@@ -220,20 +212,13 @@ impl Installation {
 fn sync_directory(path: &Path) -> Result<(), PqtyError> {
     fs::File::open(path)
         .and_then(|directory| directory.sync_all())
-        .map_err(|source| error(path, source))
+        .map_err(PqtyError::io(path))
 }
 
 #[cfg(not(unix))]
 #[allow(clippy::unnecessary_wraps)] // Match the fallible Unix directory-sync interface.
 fn sync_directory(_path: &Path) -> Result<(), PqtyError> {
     Ok(())
-}
-
-fn error(path: &Path, source: io::Error) -> PqtyError {
-    PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

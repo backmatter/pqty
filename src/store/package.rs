@@ -93,7 +93,9 @@ impl PackageManifest {
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             })
         {
-            return Err(invalid("invalid package manifest identity or file count"));
+            return Err(PqtyError::usage(
+                "invalid package manifest identity or file count",
+            ));
         }
         for dependency in &self.dependencies {
             validate_provider_identifier(dependency, "dependency")?;
@@ -109,7 +111,7 @@ impl PackageManifest {
                 || file.size > MAX_ARCHIVE_ENTRY_BYTES
                 || file.size > MAX_CONTAINER_EXPANDED_BYTES.saturating_sub(total)
             {
-                return Err(invalid("invalid package file metadata or order"));
+                return Err(PqtyError::usage("invalid package file metadata or order"));
             }
             previous = Some(&file.tds_path);
             total += file.size;
@@ -125,7 +127,7 @@ impl PackageManifest {
             )
             || self.fingerprint != self.compute_fingerprint()?
         {
-            return Err(invalid(
+            return Err(PqtyError::usage(
                 "package manifest fingerprint or integrity mismatch",
             ));
         }
@@ -142,7 +144,7 @@ impl PackageManifest {
         let expected = resolved_from(index, &self.provider);
         let metadata = index
             .package(&self.provider)
-            .ok_or_else(|| invalid("unknown package provider"))?;
+            .ok_or_else(|| PqtyError::usage("unknown package provider"))?;
         let paths = metadata
             .runfiles
             .iter()
@@ -161,7 +163,7 @@ impl PackageManifest {
                 .collect::<BTreeSet<_>>()
                 != paths
         {
-            return Err(invalid(
+            return Err(PqtyError::usage(
                 "package manifest differs from the selected registry",
             ));
         }
@@ -213,8 +215,8 @@ pub fn provider_for_file(index: &impl PackageRegistry, request: &str) -> Result<
     };
     match providers.as_slice() {
         [provider] => Ok((*provider).into()),
-        [] => Err(invalid(format!("no package provides {request}"))),
-        _ => Err(invalid(format!(
+        [] => Err(PqtyError::usage(format!("no package provides {request}"))),
+        _ => Err(PqtyError::usage(format!(
             "ambiguous package file {request}: {}",
             providers.join(", ")
         ))),
@@ -238,7 +240,7 @@ pub fn prepare_package(
     let metadata = index
         .package(provider)
         .filter(|package| package.belongs_to_package_layer())
-        .ok_or_else(|| invalid(format!("unknown runtime provider {provider}")))?;
+        .ok_or_else(|| PqtyError::usage(format!("unknown runtime provider {provider}")))?;
     let _guard = super::transaction::FileGuard::store(store)?;
     let registry = index.registry_of(provider);
     let key = hex::encode(Sha256::digest(serde_json::to_vec(&(&registry, provider))?));
@@ -269,7 +271,9 @@ pub fn prepare_package(
         &mut report,
     )?;
     if report.missing > 0 {
-        return Err(invalid("provider is missing registry-declared files"));
+        return Err(PqtyError::usage(
+            "provider is missing registry-declared files",
+        ));
     }
     let expected = resolved_from(index, provider);
     let files = materialized
@@ -297,10 +301,7 @@ pub fn prepare_package(
     };
     manifest.fingerprint = manifest.compute_fingerprint()?;
     manifest.validate_against(index)?;
-    fs::create_dir_all(usable_parent(&cached)).map_err(|source| PqtyError::Io {
-        path: cached.clone(),
-        source,
-    })?;
+    fs::create_dir_all(usable_parent(&cached)).map_err(PqtyError::io(&cached))?;
     atomic_write(&cached, &serde_json::to_vec(&manifest)?)?;
     Ok(manifest)
 }
@@ -316,10 +317,7 @@ fn read_cached(path: &Path) -> Result<Option<PackageManifest>, PqtyError> {
             Ok(Some(serde_json::from_slice(&bytes)?))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(PqtyError::Io {
-            path: path.into(),
-            source,
-        }),
+        Err(source) => Err(PqtyError::io(path)(source)),
     }
 }
 
@@ -349,12 +347,14 @@ fn copy_file(
         .files
         .iter()
         .find(|file| file.tds_path == path)
-        .ok_or_else(|| invalid(format!("file is absent from the package manifest: {path}")))?;
+        .ok_or_else(|| {
+            PqtyError::usage(format!("file is absent from the package manifest: {path}"))
+        })?;
     if preverify && copy_object(store, &file.digest, &mut std::io::sink(), false)? != file.size {
-        return Err(invalid("package file size mismatch"));
+        return Err(PqtyError::usage("package file size mismatch"));
     }
     if copy_object(store, &file.digest, writer, false)? != file.size {
-        return Err(invalid("package file size mismatch"));
+        return Err(PqtyError::usage("package file size mismatch"));
     }
     Ok(ManifestFile {
         tds_path: file.tds_path.clone(),
@@ -376,25 +376,17 @@ pub fn export_package_file(
     path: &str,
     output: &Path,
 ) -> Result<ManifestFile, PqtyError> {
-    let parent = fs::canonicalize(usable_parent(output)).map_err(|source| PqtyError::Io {
-        path: output.into(),
-        source,
-    })?;
-    let root = fs::canonicalize(store).map_err(|source| PqtyError::Io {
-        path: store.into(),
-        source,
-    })?;
+    let parent = fs::canonicalize(usable_parent(output)).map_err(PqtyError::io(output))?;
+    let root = fs::canonicalize(store).map_err(PqtyError::io(store))?;
     if parent.starts_with(root) {
-        return Err(invalid("package export output must be outside the store"));
+        return Err(PqtyError::usage(
+            "package export output must be outside the store",
+        ));
     }
     let mut file = temporary_file(output, "package-file")?;
     let metadata = copy_file(manifest, store, path, &mut file, false)?;
     publish_file(file, output)?;
     Ok(metadata)
-}
-
-fn invalid(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }
 
 #[cfg(test)]

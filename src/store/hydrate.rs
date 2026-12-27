@@ -36,10 +36,7 @@ pub fn hydrate_lock(
     source: &PackageByteSource,
     store_dir: &Path,
 ) -> Result<MaterializeReport, PqtyError> {
-    fs::create_dir_all(store_dir).map_err(|source| PqtyError::Io {
-        path: store_dir.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(store_dir).map_err(PqtyError::io(store_dir))?;
     let store_dir = canonical_or_original(store_dir);
     let _store_guard = super::transaction::FileGuard::store(&store_dir)?;
     let mut report = MaterializeReport::new(store_dir.clone(), None);

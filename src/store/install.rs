@@ -92,15 +92,9 @@ pub(crate) fn install_locked_with_policy(
     allow_insecure: bool,
 ) -> Result<MaterializeReport, PqtyError> {
     validate_materialized_lock(lock)?;
-    fs::create_dir_all(store_dir).map_err(|source| PqtyError::Io {
-        path: store_dir.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(store_dir).map_err(PqtyError::io(store_dir))?;
     let store_dir = canonical_or_original(store_dir);
-    fs::create_dir_all(usable_parent(out_dir)).map_err(|source| PqtyError::Io {
-        path: out_dir.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(usable_parent(out_dir)).map_err(PqtyError::io(out_dir))?;
     ensure_distinct_store_and_output(&store_dir, out_dir)?;
     let installation = Installation::acquire(out_dir)?;
 
@@ -429,10 +423,7 @@ pub fn materialize_from_store(
 ) -> Result<(), PqtyError> {
     validate_materialized_lock(lock)?;
     let parent = usable_parent(out_dir);
-    fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     let store_dir = canonical_or_original(store_dir);
     ensure_distinct_store_and_output(&store_dir, out_dir)?;
     let installation = Installation::acquire(out_dir)?;
@@ -471,10 +462,7 @@ fn materialize_locked(
         }
     }
     let staging = &installation.stage;
-    fs::create_dir(staging).map_err(|source| PqtyError::Io {
-        path: staging.clone(),
-        source,
-    })?;
+    fs::create_dir(staging).map_err(PqtyError::io(staging))?;
     let assemble = (|| {
         for (path, (object, _)) in &files {
             place(object, &staging.join(path), mode)?;
@@ -513,21 +501,12 @@ fn installed_tree_matches(
     let mut pending = vec![root.to_path_buf()];
     let mut digests = BTreeMap::new();
     while let Some(directory) = pending.pop() {
-        let entries = fs::read_dir(&directory).map_err(|source| PqtyError::Io {
-            path: directory.clone(),
-            source,
-        })?;
+        let entries = fs::read_dir(&directory).map_err(PqtyError::io(&directory))?;
         for entry in entries {
-            let entry = entry.map_err(|source| PqtyError::Io {
-                path: directory.clone(),
-                source,
-            })?;
+            let entry = entry.map_err(PqtyError::io(&directory))?;
             let path = entry.path();
             let relative = path.strip_prefix(root).expect("TEXMF descendant");
-            let kind = entry.file_type().map_err(|source| PqtyError::Io {
-                path: path.clone(),
-                source,
-            })?;
+            let kind = entry.file_type().map_err(PqtyError::io(&path))?;
             if kind.is_dir() {
                 pending.push(path);
                 continue;
@@ -585,10 +564,7 @@ fn mode_name(mode: LinkMode) -> &'static str {
 }
 
 fn ensure_distinct_store_and_output(store_dir: &Path, out_dir: &Path) -> Result<(), PqtyError> {
-    let store = store_dir.canonicalize().map_err(|source| PqtyError::Io {
-        path: store_dir.to_path_buf(),
-        source,
-    })?;
+    let store = store_dir.canonicalize().map_err(PqtyError::io(store_dir))?;
     let output = canonical_destination(out_dir)?;
     if store == output || store.starts_with(&output) || output.starts_with(&store) {
         return Err(PqtyError::Usage(format!(
@@ -608,10 +584,7 @@ fn canonical_destination(path: &Path) -> Result<PathBuf, PqtyError> {
         ))
     })?;
     let parent = usable_parent(path);
-    let parent = parent.canonicalize().map_err(|source| PqtyError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    let parent = parent.canonicalize().map_err(PqtyError::io(parent))?;
     Ok(parent.join(name))
 }
 
@@ -620,10 +593,7 @@ pub(super) fn ensure_replaceable_destination(destination: &Path) -> Result<(), P
         Ok(metadata) => metadata,
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
-            return Err(PqtyError::Io {
-                path: destination.to_path_buf(),
-                source,
-            });
+            return Err(PqtyError::io(destination)(source));
         }
     };
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -632,10 +602,7 @@ pub(super) fn ensure_replaceable_destination(destination: &Path) -> Result<(), P
             destination.display()
         )));
     }
-    let mut entries = fs::read_dir(destination).map_err(|source| PqtyError::Io {
-        path: destination.to_path_buf(),
-        source,
-    })?;
+    let mut entries = fs::read_dir(destination).map_err(PqtyError::io(destination))?;
     if entries.next().is_none() {
         return Ok(());
     }
@@ -662,10 +629,7 @@ pub(super) fn ensure_replaceable_destination(destination: &Path) -> Result<(), P
             file.take(MAX_MATERIALIZED_MARKER_BYTES.saturating_add(1))
                 .read_to_end(&mut bytes)
         })
-        .map_err(|source| PqtyError::Io {
-            path: marker_path,
-            source,
-        })?;
+        .map_err(PqtyError::io(&marker_path))?;
     let marker: MaterializedTreeMarker = serde_json::from_slice(&bytes).map_err(|_| {
         PqtyError::Usage(format!(
             "refusing to replace TEXMF target with an invalid pqty ownership marker: {}",
@@ -700,27 +664,12 @@ fn write_materialized_marker(
         .create_new(true)
         .write(true)
         .open(&path)
-        .map_err(|source| PqtyError::Io {
-            path: path.clone(),
-            source,
-        })?;
-    file.write_all(&bytes).map_err(|source| PqtyError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    file.sync_all().map_err(|source| PqtyError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    let mut permissions = file
-        .metadata()
-        .map_err(|source| PqtyError::Io {
-            path: path.clone(),
-            source,
-        })?
-        .permissions();
+        .map_err(PqtyError::io(&path))?;
+    file.write_all(&bytes).map_err(PqtyError::io(&path))?;
+    file.sync_all().map_err(PqtyError::io(&path))?;
+    let mut permissions = file.metadata().map_err(PqtyError::io(&path))?.permissions();
     permissions.set_readonly(true);
-    fs::set_permissions(&path, permissions).map_err(|source| PqtyError::Io { path, source })
+    fs::set_permissions(&path, permissions).map_err(PqtyError::io(&path))
 }
 
 fn valid_sha256(value: &str) -> bool {
@@ -787,10 +736,7 @@ fn make_tree_removable(path: &Path) -> io::Result<()> {
 /// privilege), so the tree is always populated.
 pub(super) fn place(store_path: &Path, out_path: &Path, mode: LinkMode) -> Result<(), PqtyError> {
     if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+        fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     }
     if out_path.symlink_metadata().is_ok() {
         let _ = fs::remove_file(out_path);
@@ -803,8 +749,5 @@ pub(super) fn place(store_path: &Path, out_path: &Path, mode: LinkMode) -> Resul
             LinkMode::Hardlink => fs::hard_link(store_path, out_path)
                 .or_else(|_| copy_store_file(store_path, out_path)),
         };
-    result.map_err(|source| PqtyError::Io {
-        path: out_path.to_path_buf(),
-        source,
-    })
+    result.map_err(PqtyError::io(out_path))
 }
