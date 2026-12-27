@@ -298,6 +298,16 @@ impl RuntimeFileIndex {
         Ok(())
     }
 
+    /// Paths with this basename that belong to `provider`.
+    fn owned_paths(&self, name: &str, provider: &str) -> impl Iterator<Item = String> {
+        self.by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(move |(owner, _)| owner == provider)
+            .map(|(_, path)| path.clone())
+    }
+
     fn parsed_requests(
         &mut self,
         digest: &str,
@@ -369,38 +379,22 @@ fn parse_runtime_requests(text: &str) -> RuntimeRequests {
 fn initial_runtime_queue(lock: &LockFile, files: &RuntimeFileIndex) -> VecDeque<String> {
     let mut queue = VecDeque::new();
     for entry in &lock.closure {
-        if !entry.runtime_requests.is_empty() {
-            for request in &entry.runtime_requests {
-                if request.contains('/') {
-                    if files
-                        .by_path
-                        .get(request)
-                        .is_some_and(|(owner, _)| owner == &entry.provider)
-                    {
-                        queue.push_back(request.clone());
-                    }
-                } else if let Some(paths) = files.by_name.get(request) {
-                    queue.extend(
-                        paths
-                            .iter()
-                            .filter(|(owner, _)| owner == &entry.provider)
-                            .map(|(_, path)| path.clone()),
-                    );
-                }
+        for request in &entry.runtime_requests {
+            if !request.contains('/') {
+                queue.extend(files.owned_paths(request, &entry.provider));
+            } else if files
+                .by_path
+                .get(request)
+                .is_some_and(|(owner, _)| owner == &entry.provider)
+            {
+                queue.push_back(request.clone());
             }
         }
         if entry.direct {
             for request in &entry.satisfies {
                 for extension in ["sty", "cls", "bst"] {
                     let name = format!("{request}.{extension}");
-                    if let Some(paths) = files.by_name.get(&name) {
-                        queue.extend(
-                            paths
-                                .iter()
-                                .filter(|(owner, _)| owner == &entry.provider)
-                                .map(|(_, path)| path.clone()),
-                        );
-                    }
+                    queue.extend(files.owned_paths(&name, &entry.provider));
                 }
             }
         } else if entry.runtime_requests.is_empty() {
@@ -565,18 +559,7 @@ fn add_runtime_providers(
     let mut queue = VecDeque::new();
 
     for (provider, discovery) in discovered {
-        if let Some(entry) = closure.get_mut(&provider) {
-            for parent in discovery.parents {
-                if !entry.requested_by.contains(&parent) {
-                    entry.requested_by.push(parent);
-                }
-            }
-            for file in discovery.files {
-                if !entry.runtime_requests.contains(&file) {
-                    entry.runtime_requests.push(file);
-                }
-            }
-        } else if index.package(&provider).is_some() {
+        if index.package(&provider).is_some() {
             let mut entry = resolved_from(index, &provider);
             entry.requested_by.extend(discovery.parents);
             entry.runtime_requests.extend(discovery.files);
