@@ -35,13 +35,13 @@ struct MaterializedTreeMarker {
     link_mode: Option<String>,
 }
 
-/// Reproduce an exact lock without re-resolving it. Existing content-addressed
-/// objects are checked against the package manifest in the store when a new
-/// tree is needed; an existing copied tree is checked directly against the lock.
-/// Missing objects are recovered from the registry recorded in the lock and the whole
-/// provider is verified against its one locked digest.
 /// Reproduce a locked TEXMF tree without resolving against current registry
 /// metadata.
+///
+/// An existing copied tree is checked directly against the lock. When a new
+/// tree is needed, store objects are checked against the package manifest in
+/// the store. Missing objects are recovered from the registry recorded in the
+/// lock, and the whole provider is verified against its one locked digest.
 ///
 /// # Errors
 ///
@@ -121,42 +121,30 @@ pub(crate) fn install_locked_with_policy(
     emit_locked_download_plan(lock, &recovery)?;
 
     for (entry, state) in inspected {
-        match state {
-            StoredProviderState::Ready => {}
-            StoredProviderState::Missing => {
-                recover_locked_provider(
-                    lock,
-                    entry,
-                    &store_dir,
-                    &mut report,
-                    offline,
-                    allow_insecure,
-                )?;
-            }
-            StoredProviderState::Corrupt { evidence, reason } => {
-                if offline {
-                    return Err(PqtyError::Usage(format!(
-                        "offline mode preserved corrupt store evidence for {} at {}; recovery requires its recorded source ({reason})",
-                        entry.provider,
-                        evidence.display()
-                    )));
-                }
-                recover_locked_provider(
-                    lock,
-                    entry,
-                    &store_dir,
-                    &mut report,
-                    false,
-                    allow_insecure,
-                )?;
-            }
+        if let StoredProviderState::Corrupt { evidence, reason } = &state
+            && offline
+        {
+            return Err(PqtyError::Usage(format!(
+                "offline mode preserved corrupt store evidence for {} at {}; recovery requires its recorded source ({reason})",
+                entry.provider,
+                evidence.display()
+            )));
+        }
+        if !matches!(state, StoredProviderState::Ready) {
+            recover_locked_provider(
+                lock,
+                entry,
+                &store_dir,
+                &mut report,
+                offline,
+                allow_insecure,
+            )?;
         }
         report.providers += 1;
         report.files += entry.files.len();
     }
 
     materialize_locked(lock, &store_dir, &installation, mode, true)?;
-    report.out = Some(out_dir.to_path_buf());
     Ok(report)
 }
 
@@ -335,10 +323,10 @@ fn locked_byte_source(
     Ok(super::PackageByteSource::local_texlive(Path::new(root)))
 }
 
-/// Publish a lock's standard TDS paths into a complete TEXMF tree. The tree is
-/// assembled beside the destination and renamed into place only after every
-/// locked store object has been checked.
 /// Materialize an already hydrated lock from the shared object store.
+///
+/// The TEXMF tree is assembled beside the destination and renamed into place
+/// only after every locked store object has been checked.
 ///
 /// # Errors
 ///
@@ -371,8 +359,7 @@ fn materialize_locked(
     store_verified: bool,
 ) -> Result<(), PqtyError> {
     let environment = ResolvedEnvironment::from_lock(lock)?;
-    // Check each store object once, then use this same placement plan for
-    // auditing the installed tree and, only if necessary, rebuilding it.
+    // Check every store object before assembling anything.
     let mut files = BTreeMap::new();
     for entry in &lock.closure {
         let manifest = load_store_manifest(store_dir, entry)?;
@@ -387,13 +374,13 @@ fn materialize_locked(
             if !store_verified {
                 verify_file_digest(&object, digest)?;
             }
-            files.insert(PathBuf::from(file.tds_path), (object, digest.to_string()));
+            files.insert(PathBuf::from(file.tds_path), object);
         }
     }
     let staging = &installation.stage;
     fs::create_dir(staging).map_err(PqtyError::io(staging))?;
     let assemble = (|| {
-        for (path, (object, _)) in &files {
+        for (path, object) in &files {
             place(object, &staging.join(path), mode)?;
         }
         write_materialized_marker(staging, &environment.fingerprint, mode)?;
