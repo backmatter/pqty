@@ -1,8 +1,9 @@
 use crate::store::container::container_cache_path;
 use crate::store::object::{
     STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, emit_artifact_download_plan,
-    load_store_manifest, package_digest, provider_manifest_digest, quarantine_store_entry,
-    store_manifest_path, stored_files, unpack_provider, write_store_manifest,
+    load_store_manifest, matches_file_index, matches_package_digest, package_digest,
+    quarantine_store_entry, store_manifest_path, stored_files, unpack_provider,
+    write_store_manifest,
 };
 use crate::store::transaction::{FileGuard, Installation};
 use crate::store::{MaterializeReport, default_cache_dir};
@@ -249,18 +250,13 @@ fn recover_locked_provider(
         &required,
         report,
     )?);
-    let paths = files
-        .iter()
-        .map(|file| file.tds_path.as_str())
-        .collect::<BTreeSet<_>>();
-    if paths != required.iter().map(String::as_str).collect() || paths.len() != files.len() {
+    if !matches_file_index(&files, entry) {
         return Err(PqtyError::Usage(format!(
             "fetched provider {} does not match its locked file index",
             entry.provider
         )));
     }
-    let expected = package_digest(entry)?;
-    if hex::encode(provider_manifest_digest(&files)?) != expected {
+    if !matches_package_digest(&files, entry)? {
         return Err(PqtyError::Usage(format!(
             "package checksum mismatch for {}",
             entry.provider
@@ -268,7 +264,7 @@ fn recover_locked_provider(
     }
     write_store_manifest(
         store_dir,
-        &expected,
+        &package_digest(entry)?,
         &StoredPackageManifest {
             schema: STORE_PACKAGE_SCHEMA.into(),
             files,
@@ -529,7 +525,7 @@ fn installed_tree_matches(
                 digest: digests[Path::new(&file.tds_path)].clone(),
             })
             .collect::<Vec<_>>();
-        if hex::encode(provider_manifest_digest(&files)?) != package_digest(entry)? {
+        if !matches_package_digest(&files, entry)? {
             return Ok(false);
         }
     }

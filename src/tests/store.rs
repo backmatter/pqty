@@ -264,6 +264,35 @@ fn materialized_tree_replacement_is_transactional() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[test]
+fn recovery_of_a_provider_with_a_wrong_file_list_writes_no_manifest() {
+    let root = tempfile::tempdir().unwrap();
+    let distribution = root.path().join("distribution");
+    let source = distribution.join("texmf-dist/tex/latex/foo/foo.sty");
+    fs::create_dir_all(source.parent().unwrap()).unwrap();
+    fs::write(source, b"% foo").unwrap();
+    // The integrity covers foo.sty alone, and the distribution has nothing else.
+    let mut lock = single_file_store(&root.path().join("original"), b"% foo");
+    lock.registries[0].url = format!("file://{}", distribution.display());
+    let store = root.path().join("store");
+    let out = root.path().join("texmf");
+    let locked = lock.closure[0].files.clone();
+    lock.closure[0].files.push(LockedFile {
+        tds_path: "tex/latex/foo/missing.sty".to_string(),
+        kind: ResourceKind::Tex,
+    });
+    let error = install_locked(&lock, &store, &out, LinkMode::Copy).unwrap_err();
+    assert!(
+        error.to_string().contains("locked file index"),
+        "unexpected error: {error}"
+    );
+    assert!(!store.join("manifests").exists());
+
+    lock.closure[0].files = locked;
+    install_locked(&lock, &store, &out, LinkMode::Copy).unwrap();
+    make_test_tree_writable(root.path());
+}
+
 /// Store one provider with one file and return its exact lock.
 fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
     let digest = hex::encode(Sha256::digest(bytes));
