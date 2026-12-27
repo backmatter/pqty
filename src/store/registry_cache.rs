@@ -333,21 +333,17 @@ pub(crate) fn fetch_tlpdb(
     }
     fs::create_dir_all(cache_dir).map_err(PqtyError::io(cache_dir))?;
 
-    let cached_metadata = read_registry_cache_metadata(&metadata_path)?;
-    let etag = cached
-        .then(|| {
-            cached_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.etag.as_deref())
-        })
-        .flatten();
-    let last_modified = cached
-        .then(|| {
-            cached_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.last_modified.as_deref())
-        })
-        .flatten();
+    let validators = if cached {
+        read_registry_cache_metadata(&metadata_path)?
+    } else {
+        None
+    };
+    let etag = validators
+        .as_ref()
+        .and_then(|cached| cached.etag.as_deref());
+    let last_modified = validators
+        .as_ref()
+        .and_then(|cached| cached.last_modified.as_deref());
     // The size is known only once the host answers, so report the wait first.
     let response = match get_with_retry(url, allow_insecure, etag, last_modified, |attempt| {
         progress::download_start(
@@ -366,10 +362,11 @@ pub(crate) fn fetch_tlpdb(
     };
     let content_length = response_header(&response, &ureq::http::header::CONTENT_LENGTH)
         .and_then(|length| length.parse::<u64>().ok());
-    if content_length.is_some_and(|length| length > MAX_TLPDB_COMPRESSED_BYTES) {
+    if let Some(length) = content_length
+        && length > MAX_TLPDB_COMPRESSED_BYTES
+    {
         return Err(PqtyError::Usage(format!(
-            "registry response declares {} bytes; limit is {MAX_TLPDB_COMPRESSED_BYTES}",
-            content_length.expect("checked present length")
+            "registry response declares {length} bytes; limit is {MAX_TLPDB_COMPRESSED_BYTES}"
         )));
     }
     progress::download_plan(
@@ -465,6 +462,17 @@ mod tests {
             assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
         }
         task.join().unwrap();
+    }
+
+    #[test]
+    fn a_leftover_validator_file_does_not_stop_a_fresh_download() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let (url, task) = serve_metadata(vec![http_response("200 OK", b"name cm\n\n")]);
+        std::fs::write(super::registry_cache_paths(&url, root).1, b"{").unwrap();
+        let cached = super::fetch_tlpdb(&url, root, MetadataCachePolicy::Immutable, true).unwrap();
+        task.join().unwrap();
+        assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
     }
 
     #[test]
