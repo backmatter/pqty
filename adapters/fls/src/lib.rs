@@ -43,7 +43,7 @@
 //! ```
 //!
 //! Artifact Protocol v1 is the stable process-integration boundary. The Rust
-//! API follows this crate's SemVer compatibility; while the major version is
+//! API follows this crate's `SemVer` compatibility; while the major version is
 //! zero, minor releases may contain breaking Rust API changes.
 
 #![deny(missing_docs)]
@@ -203,6 +203,12 @@ impl From<serde_json::Error> for AdapterError {
 /// Paths are normalized lexically rather than canonicalized through the
 /// filesystem. A pqty TEXMF commonly contains symlinks into its content store;
 /// following those symlinks would lose the mounted package-root identity.
+///
+/// # Errors
+///
+/// Returns an error when no root is declared, the environment fingerprint is
+/// invalid, a recorder record is empty, or an input matches no root, matches
+/// equally specific roots with different scopes, or has no portable path.
 pub fn adapt_fls(
     contents: &str,
     fallback_working_directory: &Path,
@@ -250,7 +256,7 @@ pub fn adapt_fls(
         }
 
         let absolute = absolute_lexical(Path::new(path), &working_directory);
-        let classification = classify(&absolute, roots).map_err(|error| {
+        let (mapping, relative) = classify(&absolute, roots).map_err(|error| {
             AdapterError::Usage(format!(
                 "{error} at recorder line {line_number}: {}",
                 absolute.display()
@@ -267,8 +273,8 @@ pub fn adapt_fls(
                 ))
             })?
             .to_string();
-        let mut resolved = slash_path(&classification.relative)?;
-        if classification.scope == TraceScope::Package {
+        let mut resolved = slash_path(relative)?;
+        if mapping.scope == TraceScope::Package {
             resolved = resolved
                 .strip_prefix("texmf-dist/")
                 .unwrap_or(&resolved)
@@ -277,17 +283,17 @@ pub fn adapt_fls(
         if resolved.is_empty() {
             return Err(AdapterError::Usage(format!(
                 "classification root names a file, not a directory: {}",
-                classification.root.display()
+                mapping.root.display()
             )));
         }
         let input = ObservedInput {
             requested: requested.clone(),
             resolved: Some(resolved.clone()),
-            scope: classification.scope,
+            scope: mapping.scope,
             kind: Some(resource_kind(&resolved)),
         };
         inputs
-            .entry((scope_rank(classification.scope), resolved, requested))
+            .entry((scope_rank(mapping.scope), resolved, requested))
             .or_insert(input);
     }
 
@@ -299,59 +305,30 @@ pub fn adapt_fls(
     })
 }
 
-#[derive(Debug)]
-struct Classification<'a> {
-    root: &'a Path,
-    relative: PathBuf,
-    scope: TraceScope,
-}
-
-fn classify<'a>(path: &Path, roots: &'a [RootMapping]) -> Result<Classification<'a>, AdapterError> {
-    let mut matches = roots
+/// The deepest root that contains `path`, and `path` below it.
+fn classify<'a>(
+    path: &'a Path,
+    roots: &'a [RootMapping],
+) -> Result<(&'a RootMapping, &'a Path), AdapterError> {
+    let (deepest, relative) = roots
         .iter()
-        .filter_map(|mapping| {
-            path.strip_prefix(&mapping.root)
-                .ok()
-                .map(|relative| (mapping, relative.to_path_buf()))
-        })
-        .collect::<Vec<_>>();
-    if matches.is_empty() {
-        return Err(AdapterError::Usage(
-            "recorder input is outside every declared root".to_string(),
-        ));
-    }
-    matches.sort_by(|(left, _), (right, _)| {
-        right
-            .root
-            .components()
-            .count()
-            .cmp(&left.root.components().count())
-            .then_with(|| left.root.cmp(&right.root))
-    });
-    let specificity = matches[0].0.root.components().count();
-    let most_specific = matches
+        .filter_map(|mapping| Some((mapping, path.strip_prefix(&mapping.root).ok()?)))
+        .max_by_key(|(mapping, _)| mapping.root.components().count())
+        .ok_or_else(|| {
+            AdapterError::Usage("recorder input is outside every declared root".to_string())
+        })?;
+    if let Some(other) = roots
         .iter()
-        .take_while(|(mapping, _)| mapping.root.components().count() == specificity)
-        .collect::<Vec<_>>();
-    let scope = most_specific[0].0.scope;
-    if most_specific
-        .iter()
-        .any(|(mapping, _)| mapping.scope != scope)
+        .find(|mapping| mapping.root == deepest.root && mapping.scope != deepest.scope)
     {
-        let roots = most_specific
-            .iter()
-            .map(|(mapping, _)| format!("{}={}", scope_name(mapping.scope), mapping.root.display()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let root = deepest.root.display();
         return Err(AdapterError::Usage(format!(
-            "recorder input matches equally specific roots with different scopes ({roots})"
+            "recorder input matches equally specific roots with different scopes ({}={root}, {}={root})",
+            scope_name(other.scope),
+            scope_name(deepest.scope)
         )));
     }
-    Ok(Classification {
-        root: &most_specific[0].0.root,
-        relative: most_specific[0].1.clone(),
-        scope,
-    })
+    Ok((deepest, relative))
 }
 
 fn validate_fingerprint(fingerprint: &str) -> Result<(), AdapterError> {
