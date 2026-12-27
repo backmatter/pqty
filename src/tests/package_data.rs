@@ -334,3 +334,69 @@ fn packages_no_provider_ships_stay_unresolved_without_blocking_the_lock() {
     lock.unresolved[0].candidates = vec!["one".into(), "two".into()];
     assert!(crate::fail_on_unresolved_packages(&lock).is_err());
 }
+
+#[test]
+fn a_lock_keeps_the_order_in_which_requests_and_dependents_were_found() {
+    let metadata = concat!(
+        "name zeta\ncategory Package\ndepend shared\nrunfiles size=1\n RELOC/tex/latex/zeta/zeta.sty\n\n",
+        "name alpha\ncategory Package\ndepend shared\nrunfiles size=1\n RELOC/tex/latex/alpha/alpha.sty\n\n",
+        "name shared\ncategory Package\ndepend zeta\nrunfiles size=1\n RELOC/tex/latex/shared/shared.sty\n\n",
+        "name data\ncategory Package\ndepend shared\nrunfiles size=1\n",
+        " RELOC/tex/generic/data/second.tex\n RELOC/tex/generic/data/first.tex\n",
+        " RELOC/tex/generic/data/picture.pdf\n RELOC/tex/generic/data/tcbdemo.code.tex\n",
+        " RELOC/fonts/opentype/data/Demo-Regular.otf\n\n",
+        "name extra\ncategory Package\ndepend shared\nrunfiles size=1\n RELOC/tex/latex/extra/extra.sty\n",
+    );
+    let index = TlpdbIndex::parse(metadata, Path::new("tlpkg/texlive.tlpdb"));
+    let mut lock = scan_source(
+        &source(
+            br"\usepackage{zeta,alpha,zeta}
+\setmainfont{Demo}\tcbuselibrary{demo}\includegraphics{picture}
+\input{second}\input{first}\input{second}",
+        ),
+        VirtualPath::new("main.tex").unwrap(),
+    )
+    .unwrap();
+    let order = |lock: &crate::LockFile| {
+        lock.closure
+            .iter()
+            .map(|entry| {
+                [
+                    entry.provider.clone(),
+                    entry.requested_by.join(" "),
+                    entry.runtime_requests.join(" "),
+                ]
+                .join(" | ")
+            })
+            .collect::<Vec<_>>()
+    };
+    resolve(&mut lock, &index);
+    assert_eq!(
+        order(&lock),
+        [
+            "alpha |  | ",
+            "data |  | tex/generic/data/second.tex tex/generic/data/first.tex tex/generic/data/picture.pdf Demo-Regular.otf tcbdemo.code.tex",
+            "shared | alpha zeta data | ",
+            "zeta | shared | ",
+        ]
+    );
+
+    // Requirements of a consumer sort both lists.
+    require_runtime(
+        &mut lock,
+        &index,
+        &["extra.sty".into(), "tex/latex/shared/shared.sty".into()],
+        &["extra".into()],
+    )
+    .unwrap();
+    assert_eq!(
+        order(&lock),
+        [
+            "alpha |  | ",
+            "data |  | Demo-Regular.otf tcbdemo.code.tex tex/generic/data/first.tex tex/generic/data/picture.pdf tex/generic/data/second.tex",
+            "extra |  | extra.sty",
+            "shared | alpha data extra zeta | tex/latex/shared/shared.sty",
+            "zeta | shared | ",
+        ]
+    );
+}
