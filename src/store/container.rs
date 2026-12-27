@@ -359,46 +359,26 @@ pub(super) fn duration_millis(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{net::TcpListener, thread};
-    fn serve(bytes: Vec<u8>) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut request = [0_u8; 4096];
-            let _ = socket.read(&mut request).unwrap();
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            )
-            .unwrap();
-            socket.write_all(&bytes).unwrap();
-        });
-        (format!("http://{address}/container.tar.xz"), task)
+    use crate::tests::{http_response, serve};
+    use std::thread;
+
+    fn serve_container(bytes: &[u8]) -> (String, thread::JoinHandle<()>) {
+        let response = http_response("200 OK", bytes);
+        let (url, task) = serve(1, move |_| response.clone());
+        (format!("{url}/container.tar.xz"), task)
     }
+
     fn serve_sequence(responses: Vec<Vec<u8>>, cache: PathBuf) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = thread::spawn(move || {
-            for response in responses {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = [0_u8; 4096];
-                assert!(socket.read(&mut request).unwrap() > 0);
-                // A prior interrupted attempt must have removed its staging file
-                // and kept the existing cache bytes before the next GET starts.
-                assert_eq!(fs::read(&cache).unwrap(), b"previous verified cache");
-                assert_eq!(fs::read_dir(cache.parent().unwrap()).unwrap().count(), 1);
-                socket.write_all(&response).unwrap();
-            }
+        let connections = responses.len();
+        let mut responses = responses.into_iter();
+        let (url, task) = serve(connections, move |_| {
+            // A prior interrupted attempt must have removed its staging file
+            // and kept the existing cache bytes before the next GET starts.
+            assert_eq!(fs::read(&cache).unwrap(), b"previous verified cache");
+            assert_eq!(fs::read_dir(cache.parent().unwrap()).unwrap().count(), 1);
+            responses.next().unwrap()
         });
-        (format!("http://{address}/container.tar.xz"), task)
+        (format!("{url}/container.tar.xz"), task)
     }
 
     #[test]
@@ -408,15 +388,16 @@ mod tests {
         let output = root.join("container.tar.xz");
         fs::write(&output, b"previous verified cache").unwrap();
         let bytes = b"complete verified container";
-        let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            bytes.len()
+        let complete = http_response("200 OK", bytes);
+        let interrupted = complete[..complete.len() - bytes.len() + 5].to_vec();
+        let (url, task) = serve_sequence(
+            vec![
+                http_response("503 Service Unavailable", b""),
+                interrupted,
+                complete,
+            ],
+            output.clone(),
         );
-        let (url, task) = serve_sequence(vec![
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-            [header.as_bytes(), &bytes[..5]].concat(),
-            [header.as_bytes(), bytes].concat(),
-        ], output.clone());
         fetch_container_from_candidates(
             &[url],
             "fixture",
@@ -437,9 +418,7 @@ mod tests {
         let root = temporary.path();
         let output = root.join("container.tar.xz");
         fs::write(&output, b"previous verified cache").unwrap();
-        let response =
-            b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                .to_vec();
+        let response = http_response("429 Too Many Requests", b"");
         let (url, task) = serve_sequence(vec![response; 3], output.clone());
         let error =
             fetch_container_from_candidates(&[url], "fixture", &"00".repeat(64), 10, true, &output)
@@ -453,10 +432,10 @@ mod tests {
     #[test]
     fn integrity_size_redirect_and_permanent_status_failures_are_terminal() {
         for response in [
-            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad".to_vec(),
+            http_response("200 OK", b"bad"),
             b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\nConnection: close\r\n\r\n".to_vec(),
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
-            b"HTTP/1.1 302 Found\r\nLocation: ftp://example.invalid/unsafe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            http_response("404 Not Found", b""),
+            http_response("302 Found\r\nLocation: ftp://example.invalid/unsafe", b""),
         ] {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path();
@@ -464,9 +443,18 @@ mod tests {
             fs::write(&output, b"previous verified cache").unwrap();
             let (url, task) = serve_sequence(vec![response], output.clone());
             let failure = fetch_container_from_candidates(
-                &[url], "fixture", &hex::encode(Sha512::digest(b"yes")), 3, true, &output,
-            ).unwrap_err();
-            assert!(!failure.to_string().contains("container fetch failed"), "{failure}");
+                &[url],
+                "fixture",
+                &hex::encode(Sha512::digest(b"yes")),
+                3,
+                true,
+                &output,
+            )
+            .unwrap_err();
+            assert!(
+                !failure.to_string().contains("container fetch failed"),
+                "{failure}"
+            );
             task.join().unwrap();
             assert_eq!(fs::read(&output).unwrap(), b"previous verified cache");
             assert_eq!(fs::read_dir(root).unwrap().count(), 1);
@@ -481,12 +469,11 @@ mod tests {
         let bytes = b"verified synthetic container bytes";
         let checksum = hex::encode(Sha512::digest(bytes));
         let size = bytes.len() as u64;
-        let (url, task) = serve(bytes.to_vec());
+        let (url, task) = serve_container(bytes);
         fetch_verified_container(&url, "fixture", &checksum, size, true, &output).unwrap();
         task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
-        let broken = vec![b'x'; bytes.len()];
-        let (url, task) = serve(broken);
+        let (url, task) = serve_container(&vec![b'x'; bytes.len()]);
         assert!(
             fetch_verified_container(&url, "fixture", &checksum, size, true, &output)
                 .unwrap_err()

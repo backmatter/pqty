@@ -1,5 +1,9 @@
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::path::Path;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crate::{
     LockFile, MemorySourceTree, PackageByteSource, TlpdbIndex, VirtualPath, hydrate_lock, resolve,
@@ -52,6 +56,57 @@ pub(crate) fn assert_schema(schema: &str, artifact: &impl serde::Serialize) {
     jsonschema::draft202012::meta::validate(&schema).unwrap();
     jsonschema::draft202012::validate(&schema, &serde_json::to_value(artifact).unwrap())
         .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Answer `connections` loopback connections, each with what `answer` returns
+/// for the requested path.
+pub(crate) fn serve(
+    connections: usize,
+    mut answer: impl FnMut(&str) -> Vec<u8> + Send + 'static,
+) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = std::thread::spawn(move || {
+        for socket in listener.incoming().take(connections) {
+            let mut socket = socket.unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = [0_u8; 4096];
+            let length = socket.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..length]);
+            let response = answer(request.split_whitespace().nth(1).unwrap());
+            // A client that refuses the response may hang up early.
+            let _ = socket.write_all(&response);
+        }
+    });
+    (url, task)
+}
+
+/// `status` may carry further header lines.
+pub(crate) fn http_response(status: &str, body: &[u8]) -> Vec<u8> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    [head.as_bytes(), body].concat()
+}
+
+pub(crate) fn tar_bytes(entries: &[(impl AsRef<Path>, &[u8])]) -> Vec<u8> {
+    let mut archive = tar::Builder::new(Vec::new());
+    for (path, bytes) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o644);
+        header.set_size(bytes.len() as u64);
+        archive.append_data(&mut header, path, *bytes).unwrap();
+    }
+    archive.into_inner().unwrap()
+}
+
+pub(crate) fn tar_xz(entries: &[(impl AsRef<Path>, &[u8])]) -> Vec<u8> {
+    let mut compressed = Vec::new();
+    lzma_rs::xz_compress(&mut tar_bytes(entries).as_slice(), &mut compressed).unwrap();
+    compressed
 }
 
 fn convergence_fixture() -> (tempfile::TempDir, TlpdbIndex, LockFile) {

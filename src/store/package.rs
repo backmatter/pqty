@@ -345,29 +345,14 @@ pub fn export_package_file(
 mod tests {
     use super::*;
     use crate::TlpdbIndex;
-    use std::{
-        io::{Cursor, Read as _},
-        net::TcpListener,
-        thread,
-        time::Duration,
-    };
+    use crate::tests::{http_response, serve, tar_xz};
+    use std::thread;
 
     fn archive() -> Vec<u8> {
-        let mut tar = tar::Builder::new(Vec::new());
-        for (path, bytes) in [
+        tar_xz(&[
             ("tex/latex/demo/demo.sty", b"% demo package\n".as_slice()),
-            ("tex/latex/demo/extra.def", b"% unopened file\n".as_slice()),
-        ] {
-            let mut header = tar::Header::new_gnu();
-            header.set_mode(0o644);
-            header.set_size(bytes.len() as u64);
-            header.set_cksum();
-            tar.append_data(&mut header, path, bytes).unwrap();
-        }
-        let tar = tar.into_inner().unwrap();
-        let mut compressed = Vec::new();
-        lzma_rs::xz_compress(&mut Cursor::new(tar), &mut compressed).unwrap();
-        compressed
+            ("tex/latex/demo/extra.def", b"% unopened file\n"),
+        ])
     }
 
     fn registry(bytes: &[u8], origin: &str) -> TlpdbIndex {
@@ -383,26 +368,12 @@ mod tests {
         index
     }
 
-    fn server(bytes: Vec<u8>) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut request = [0_u8; 4096];
-            let count = socket.read(&mut request).unwrap();
-            assert!(String::from_utf8_lossy(&request[..count]).contains("/archive/demo.tar.xz"));
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                bytes.len()
-            )
-            .unwrap();
-            socket.write_all(&bytes).unwrap();
-        });
-        (url, task)
+    fn serve_archive(bytes: &[u8]) -> (String, thread::JoinHandle<()>) {
+        let response = http_response("200 OK", bytes);
+        serve(1, move |path| {
+            assert_eq!(path, "/archive/demo.tar.xz");
+            response.clone()
+        })
     }
 
     #[test]
@@ -410,7 +381,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = root.path().join("store");
         let bytes = archive();
-        let (url, task) = server(bytes.clone());
+        let (url, task) = serve_archive(&bytes);
         let index = registry(&bytes, &url);
         let cache = root.path().join("containers");
         let mut source = PackageByteSource::Remote {
@@ -457,7 +428,7 @@ mod tests {
         let store = root.path().join("store");
         let cache = root.path().join("containers");
         let bytes = archive();
-        let (url, task) = server(bytes.clone());
+        let (url, task) = serve_archive(&bytes);
         let index = registry(&bytes, &url);
         let remote = |base_url: String, offline| PackageByteSource::Remote {
             base_url,
@@ -475,7 +446,7 @@ mod tests {
         // The prepared record names damaged content, and so does the cache.
         let offline = remote("http://127.0.0.1:9".into(), true);
         assert!(prepare_package(&index, "demo", &offline, &store).is_err());
-        let (url, task) = server(bytes.clone());
+        let (url, task) = serve_archive(&bytes);
         let recovered = prepare_package(&index, "demo", &remote(url, false), &store).unwrap();
         task.join().unwrap();
         assert_eq!(recovered.fingerprint, prepared.fingerprint);
@@ -490,7 +461,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = root.path().join("store");
         let bytes = archive();
-        let (url, task) = server(bytes.clone());
+        let (url, task) = serve_archive(&bytes);
         let index = registry(&bytes, &url);
         let cache = root.path().join("containers");
         let mut source = PackageByteSource::Remote {
