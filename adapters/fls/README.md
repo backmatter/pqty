@@ -42,8 +42,9 @@ paths written to `pqty.trace/v1` are portable UTF-8 paths with `/` separators;
 the adapter fails when a native path cannot be converted losslessly.
 
 `--environment` is optional but recommended. It reads only the schema and
-fingerprint from a `pqty.env/v1` JSON document, keeping this crate independent
-of pqty's Rust implementation while allowing stale traces to be rejected.
+fingerprint from a `pqty.env/v1` or `pqty.env/v2` JSON document, keeping this
+crate independent of pqty's Rust implementation while allowing stale traces to
+be rejected.
 Generate one with `pqty env --lock pqty.lock --output pqty.env.json`.
 `--environment-fingerprint` is available when a caller already has the value.
 

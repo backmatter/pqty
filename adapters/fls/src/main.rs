@@ -22,8 +22,8 @@ struct Cli {
     /// TeX recorder file produced by an engine running with `-recorder`.
     #[arg(long)]
     fls: PathBuf,
-    /// `pqty.env/v1` mounted for the recorded run. Used to stamp its
-    /// fingerprint without coupling the adapter to pqty's Rust crate.
+    /// Environment document of the recorded run, from `pqty env` (v1 or v2).
+    /// Its fingerprint is stamped on the trace.
     #[arg(long, conflicts_with = "environment_fingerprint")]
     environment: Option<PathBuf>,
     /// Environment fingerprint to stamp when no environment document is
