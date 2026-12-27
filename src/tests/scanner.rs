@@ -136,6 +136,13 @@ fn finds_commands_in_the_branches_of_a_file_check() {
 }
 
 #[test]
+fn a_bare_begin_does_not_take_a_later_group_as_its_argument() {
+    let commands = scan_commands("\\let\\oldbegin\\begin\n\\RequirePackage{foo}");
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert_eq!(commands[0].1.required, ["foo"]);
+}
+
+#[test]
 fn argument_scan_stops_at_blank_line() {
     // A blank line between command and brace means no argument is taken.
     let commands = scan_commands("\\usepackage\n\n{toolate}");

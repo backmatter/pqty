@@ -186,18 +186,12 @@ fn parse_args(text: &str, start: usize, name: &str) -> (Vec<String>, Vec<String>
     }
     let mut cursor = skip_gaps(text, start);
     let mut options = Vec::new();
-    while text[cursor..].starts_with('[') {
-        if let Some((value, next)) = read_group(text, cursor, '[', ']') {
-            options.extend(split_names(&value));
-            cursor = skip_gaps(text, next);
-        } else {
-            break;
-        }
+    while let Some((value, next)) = read_group(text, cursor, '[', ']') {
+        options.extend(split_names(&value));
+        cursor = skip_gaps(text, next);
     }
     let mut required = Vec::new();
-    if text[cursor..].starts_with('{')
-        && let Some((value, next)) = read_group(text, cursor, '{', '}')
-    {
+    if let Some((value, next)) = read_group(text, cursor, '{', '}') {
         required.push(value);
         cursor = skip_gaps(text, next);
     }
@@ -226,21 +220,16 @@ fn parse_font_args(
                 .find(|character: char| !(character.is_ascii_alphabetic() || character == '@'))
                 .unwrap_or(rest.len());
             cursor = skip_gaps(text, cursor + 1 + length);
-        } else if text[cursor..].starts_with('{')
-            && let Some((_, next)) = read_group(text, cursor, '{', '}')
-        {
+        } else if let Some((_, next)) = read_group(text, cursor, '{', '}') {
             cursor = skip_gaps(text, next);
         }
     }
     let (mut options, mut required) = (Vec::new(), Vec::new());
     loop {
-        if text[cursor..].starts_with('[')
-            && let Some((value, next)) = read_group(text, cursor, '[', ']')
-        {
+        if let Some((value, next)) = read_group(text, cursor, '[', ']') {
             options.extend(split_names(&value));
             cursor = skip_gaps(text, next);
         } else if required.len() < arity
-            && text[cursor..].starts_with('{')
             && let Some((value, next)) = read_group(text, cursor, '{', '}')
         {
             required.push(value);
@@ -325,35 +314,23 @@ fn skip_spaces(text: &str, mut position: usize) -> usize {
     position
 }
 
+/// Read the group that opens at `start`; returns its text and the offset after it.
 fn read_group(text: &str, start: usize, open: char, close: char) -> Option<(String, usize)> {
-    let mut depth = 0usize;
+    let body = text[start..].strip_prefix(open)?;
+    let mut depth = 1usize;
     let mut escaped = false;
-    let mut body_start = None;
-    for (offset, ch) in text[start..].char_indices() {
-        let index = start + offset;
+    for (offset, ch) in body.char_indices() {
         if escaped {
             escaped = false;
-            continue;
-        }
-        if ch == '\\' {
+        } else if ch == '\\' {
             escaped = true;
-            continue;
-        }
-        if ch == open {
-            if depth == 0 {
-                body_start = Some(index + ch.len_utf8());
-            }
+        } else if ch == open {
             depth += 1;
-            continue;
-        }
-        if ch == close {
-            depth = depth.checked_sub(1)?;
+        } else if ch == close {
+            depth -= 1;
             if depth == 0 {
-                let body_start = body_start?;
-                return Some((
-                    text[body_start..index].trim().to_string(),
-                    index + ch.len_utf8(),
-                ));
+                let end = start + open.len_utf8() + offset;
+                return Some((body[..offset].trim().to_string(), end + close.len_utf8()));
             }
         }
     }
