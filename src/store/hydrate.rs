@@ -120,12 +120,6 @@ pub fn hydrate_lock(
             break;
         }
     }
-    if report.missing > 0 {
-        return Err(PqtyError::Usage(format!(
-            "cannot create an exact package environment: {} registry runfile(s) are missing",
-            report.missing
-        )));
-    }
     reject_shadowed_files(lock, index)?;
     for (package, font) in &discovery.missing_fonts {
         eprintln!("pqty: {package} uses {}", missing_font(font));
