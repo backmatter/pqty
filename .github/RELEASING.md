@@ -19,6 +19,8 @@ then:
 7. uploads the five archives and `SHA256SUMS`; and
 8. publishes the draft as an immutable GitHub release.
 
+The first three steps run at the same time; publishing waits for all of them.
+
 Only step 3 is described here. The other steps are the same in every project
 and live in [backmatter/.github](https://github.com/backmatter/.github#releasing).
 

@@ -26,8 +26,8 @@ The xtask writes
 `target/corpus-metrics.json` with provider counts, static-scan misses,
 convergence rounds, unwanted providers, lock bytes, and store bytes.
 
-Required TeX Live packages and tools are listed in the installation step of
-`.github/workflows/ci.yml`. With no arguments, all five cases and their tools
+Required TeX Live packages and tools are listed in
+`.github/actions/texlive/action.yml`. With no arguments, all five cases and their tools
 are mandatory.
 
 The corpus checks pqty's package-layer boundary. Engine binaries,

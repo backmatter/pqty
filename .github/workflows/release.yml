@@ -18,19 +18,16 @@ jobs:
     name: Verify release candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    outputs:
-      tag: ${{ steps.verify.outputs.tag }}
     steps:
       - name: Verify tag, version and crates
-        id: verify
         uses: backmatter/.github/release/verify@4d3d92729aa74596c39aa181747034574771a2fb
         with:
           package: pqty
           crates: pqty-fls pqty
 
+  # Does not wait for the verification. Publishing waits for both.
   archives:
-    name: Archive (${{ matrix.target }})
-    needs: verify
+    name: Archive (${{ matrix.name || matrix.target }})
     strategy:
       fail-fast: false
       matrix:
@@ -43,12 +40,11 @@ jobs:
             target: aarch64-unknown-linux-gnu
             cross: true
             windows: false
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            cross: false
-            windows: false
+          # GitHub often makes a macOS job wait for five or ten minutes, so one
+          # job builds both. It runs the x86-64 programs with Rosetta.
           - runner: macos-15
-            target: aarch64-apple-darwin
+            name: macOS
+            target: aarch64-apple-darwin x86_64-apple-darwin
             cross: false
             windows: false
           - runner: windows-2025
@@ -57,6 +53,8 @@ jobs:
             windows: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    env:
+      TARGETS: ${{ matrix.target }}
 
     steps:
       - name: Check out repository
@@ -66,6 +64,12 @@ jobs:
 
       - name: Install Rust target
         run: rustup target add ${{ matrix.target }}
+
+      - name: Name the release
+        shell: bash
+        run: |
+          version="$(cargo pkgid --package pqty)"
+          echo "TAG=v${version##*[@#]}" >> "$GITHUB_ENV"
 
       - name: Install cross
         if: matrix.cross
@@ -82,63 +86,66 @@ jobs:
 
       - name: Build with cross
         if: matrix.cross
-        run: cross build --workspace --release --locked --target ${{ matrix.target }}
+        run: cross build --package pqty --package pqty-fls --release --locked --target ${{ matrix.target }}
 
       - name: Build natively
         if: ${{ matrix.cross == false }}
-        run: cargo build --workspace --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: cargo build --package pqty --package pqty-fls --release --locked --target ${TARGETS// / --target }
 
       - name: Package and smoke-test Unix archive
         if: ${{ matrix.windows == false }}
         shell: bash
         run: |
           set -euo pipefail
-          package="pqty-${{ needs.verify.outputs.tag }}-${{ matrix.target }}"
-          mkdir -p "dist/$package"
-          cp "target/${{ matrix.target }}/release/pqty" "dist/$package/"
-          cp "target/${{ matrix.target }}/release/pqty-fls" "dist/$package/"
-          cp LICENSE README.md "dist/$package/"
-          cp -R schemas "dist/$package/"
-          cp -R docs "dist/$package/"
-          mkdir -p "dist/$package/adapters"
-          cp -R adapters/browser "dist/$package/adapters/"
-          tar -C dist -czf "dist/$package.tar.gz" "$package"
-          mkdir -p dist/smoke
-          tar -C dist/smoke -xzf "dist/$package.tar.gz"
-          if [[ "${{ matrix.cross }}" == "true" ]]; then
-            pqty_command=(
-              qemu-aarch64-static
-              -L /usr/aarch64-linux-gnu
-              "dist/smoke/$package/pqty"
-            )
-            "${pqty_command[@]}" --version
-            qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+          for target in $TARGETS; do
+            package="pqty-$TAG-$target"
+            mkdir -p "dist/$package"
+            cp "target/$target/release/pqty" "dist/$package/"
+            cp "target/$target/release/pqty-fls" "dist/$package/"
+            cp LICENSE README.md "dist/$package/"
+            cp -R schemas "dist/$package/"
+            cp -R docs "dist/$package/"
+            mkdir -p "dist/$package/adapters"
+            cp -R adapters/browser "dist/$package/adapters/"
+            tar -C dist -czf "dist/$package.tar.gz" "$package"
+            mkdir -p dist/smoke
+            tar -C dist/smoke -xzf "dist/$package.tar.gz"
+            if [[ "${{ matrix.cross }}" == "true" ]]; then
+              pqty_command=(
+                qemu-aarch64-static
+                -L /usr/aarch64-linux-gnu
+                "dist/smoke/$package/pqty"
+              )
+              "${pqty_command[@]}" --version
+              qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+                "dist/smoke/$package/pqty-fls" --version
+            else
+              pqty_command=("dist/smoke/$package/pqty")
+              "${pqty_command[@]}" --version
               "dist/smoke/$package/pqty-fls" --version
-          else
-            pqty_command=("dist/smoke/$package/pqty")
-            "${pqty_command[@]}" --version
-            "dist/smoke/$package/pqty-fls" --version
-          fi
-          fixture="$PWD/tests/fixtures/archive-smoke"
-          smoke_work="$(mktemp -d)"
-          "${pqty_command[@]}" --no-config lock "$fixture/main.tex" \
-            --tlpdb "$fixture/tlpkg/texlive.tlpdb" \
-            --store "$smoke_work/store" \
-            --output "$smoke_work/pqty.lock"
-          "${pqty_command[@]}" --no-config install \
-            --lock "$smoke_work/pqty.lock" \
-            --store "$smoke_work/store" \
-            --out "$smoke_work/texmf" \
-            --link copy
-          cmp \
-            "$fixture/texmf-dist/tex/latex/foo/foo.sty" \
-            "$smoke_work/texmf/tex/latex/foo/foo.sty"
+            fi
+            fixture="$PWD/tests/fixtures/archive-smoke"
+            smoke_work="$(mktemp -d)"
+            "${pqty_command[@]}" --no-config lock "$fixture/main.tex" \
+              --tlpdb "$fixture/tlpkg/texlive.tlpdb" \
+              --store "$smoke_work/store" \
+              --output "$smoke_work/pqty.lock"
+            "${pqty_command[@]}" --no-config install \
+              --lock "$smoke_work/pqty.lock" \
+              --store "$smoke_work/store" \
+              --out "$smoke_work/texmf" \
+              --link copy
+            cmp \
+              "$fixture/texmf-dist/tex/latex/foo/foo.sty" \
+              "$smoke_work/texmf/tex/latex/foo/foo.sty"
+          done
 
       - name: Package and smoke-test Windows archive
         if: matrix.windows
         shell: pwsh
         run: |
-          $package = "pqty-${{ needs.verify.outputs.tag }}-${{ matrix.target }}"
+          $package = "pqty-$env:TAG-${{ matrix.target }}"
           New-Item -ItemType Directory -Force "dist/$package" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/pqty.exe" "dist/$package/"
           Copy-Item "target/${{ matrix.target }}/release/pqty-fls.exe" "dist/$package/"
@@ -172,7 +179,7 @@ jobs:
       - name: Upload archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: archive-${{ matrix.target }}
+          name: archive-${{ matrix.name || matrix.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -181,7 +188,9 @@ jobs:
   crates:
     name: Publish crates
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: archives
+    needs:
+      - verify
+      - archives
     runs-on: ubuntu-24.04
     environment: crates.io
     permissions:
