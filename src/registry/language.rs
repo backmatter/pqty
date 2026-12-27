@@ -72,7 +72,7 @@ impl HyphenationDeclaration {
         for synonym in &self.synonyms {
             validate_language_name(synonym)?;
             if !names.insert(synonym) {
-                return Err(invalid("repeated language synonym"));
+                return Err(PqtyError::usage("repeated language synonym"));
             }
         }
         validate_tds_path(&self.loader, "language loader")?;
@@ -81,7 +81,7 @@ impl HyphenationDeclaration {
             for path in paths {
                 validate_tds_path(path, "language data")?;
                 if !unique.insert(path) {
-                    return Err(invalid("repeated language data path"));
+                    return Err(PqtyError::usage("repeated language data path"));
                 }
             }
         }
@@ -95,7 +95,7 @@ impl HyphenationDeclaration {
                 || !attributes.insert(&attribute.name)
                 || attribute.value.chars().any(char::is_control)
             {
-                return Err(invalid("invalid language attribute"));
+                return Err(PqtyError::usage("invalid language attribute"));
             }
         }
         Ok(())
@@ -157,13 +157,13 @@ pub(crate) fn locked_languages(lock: &LockFile) -> Result<Vec<ResolvedLanguage>,
             }
             let declaration = declaration.with_paths(|file| match paths(file).as_slice() {
                 [path] => Ok((*path).clone()),
-                _ => Err(invalid(format!(
+                _ => Err(PqtyError::usage(format!(
                     "locked language file is ambiguous: {file}"
                 ))),
             })?;
             for name in declaration.names() {
                 if !names.insert(name.clone()) {
-                    return Err(invalid(format!(
+                    return Err(PqtyError::usage(format!(
                         "locked language name is ambiguous: {name}"
                     )));
                 }
@@ -188,7 +188,7 @@ impl LanguageManifest {
     /// declarations, incomplete files, or a different registry snapshot.
     pub fn validate(&self, index: &TlpdbIndex) -> Result<(), PqtyError> {
         if self.schema != LANGUAGES_SCHEMA {
-            return Err(invalid("unsupported language manifest schema"));
+            return Err(PqtyError::usage("unsupported language manifest schema"));
         }
         let names = self
             .languages
@@ -196,7 +196,7 @@ impl LanguageManifest {
             .map(|language| language.declaration.name.clone())
             .collect::<Vec<_>>();
         if *self != index.resolve_languages(&names)? {
-            return Err(invalid(
+            return Err(PqtyError::usage(
                 "language manifest differs from its registry snapshot",
             ));
         }
@@ -246,11 +246,15 @@ impl TlpdbIndex {
             let (provider, declaration) = match candidates {
                 [candidate] => *candidate,
                 [] => {
-                    return Err(invalid(format!(
+                    return Err(PqtyError::usage(format!(
                         "no AddHyphen declaration for required language {name}"
                     )));
                 }
-                _ => return Err(invalid(format!("required language {name} is ambiguous"))),
+                _ => {
+                    return Err(PqtyError::usage(format!(
+                        "required language {name} is ambiguous"
+                    )));
+                }
             };
             let declaration = declaration.with_paths(|file| self.language_file(file))?;
             selected.insert(
@@ -287,10 +291,10 @@ impl TlpdbIndex {
             .collect::<Vec<_>>();
         match paths.as_slice() {
             [path] => Ok(path.clone()),
-            [] => Err(invalid(format!(
+            [] => Err(PqtyError::usage(format!(
                 "declared language file is absent from the selected registry: {request}"
             ))),
-            _ => Err(invalid(format!(
+            _ => Err(PqtyError::usage(format!(
                 "declared language file has ambiguous ownership or paths: {request}"
             ))),
         }
@@ -322,10 +326,6 @@ pub fn require_languages(
     Ok(manifest)
 }
 
-fn invalid(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
-}
-
 fn validate_language_name(name: &str) -> Result<(), PqtyError> {
     if name.is_empty()
         || name.len() > 255
@@ -333,7 +333,7 @@ fn validate_language_name(name: &str) -> Result<(), PqtyError> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
-        return Err(invalid(format!("invalid language name: {name:?}")));
+        return Err(PqtyError::usage(format!("invalid language name: {name:?}")));
     }
     Ok(())
 }
@@ -373,13 +373,13 @@ pub(super) fn parse_add_hyphen(action: &str) -> Result<Option<HyphenationDeclara
             }
             let (key, value) = token
                 .split_once('=')
-                .ok_or_else(|| invalid("malformed AddHyphen key=value field"))?;
+                .ok_or_else(|| PqtyError::usage("malformed AddHyphen key=value field"))?;
             if key.is_empty()
                 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 || value.chars().any(char::is_control)
                 || fields.insert(key.to_string(), value.to_string()).is_some()
             {
-                return Err(invalid("invalid or repeated AddHyphen field"));
+                return Err(PqtyError::usage("invalid or repeated AddHyphen field"));
             }
             token.clear();
         } else {
@@ -387,11 +387,11 @@ pub(super) fn parse_add_hyphen(action: &str) -> Result<Option<HyphenationDeclara
         }
     }
     if quote.is_some() {
-        return Err(invalid("unterminated AddHyphen quoted value"));
+        return Err(PqtyError::usage("unterminated AddHyphen quoted value"));
     }
     let name = fields
         .remove("name")
-        .ok_or_else(|| invalid("AddHyphen is missing name"))?;
+        .ok_or_else(|| PqtyError::usage("AddHyphen is missing name"))?;
     validate_language_name(&name)?;
     let synonyms = fields
         .remove("synonyms")
@@ -403,7 +403,7 @@ pub(super) fn parse_add_hyphen(action: &str) -> Result<Option<HyphenationDeclara
     }
     let loader = fields
         .remove("file")
-        .ok_or_else(|| invalid("AddHyphen is missing file"))?;
+        .ok_or_else(|| PqtyError::usage("AddHyphen is missing file"))?;
     validate_tds_path(&loader, "AddHyphen loader")?;
     let patterns = optional_files(&mut fields, "file_patterns")?;
     let exceptions = optional_files(&mut fields, "file_exceptions")?;
@@ -436,7 +436,9 @@ fn optional_files(
     for file in value.split(',') {
         validate_tds_path(file, "AddHyphen data file")?;
         if files.len() >= crate::MAX_PROVIDER_RUNFILES || !unique.insert(file) {
-            return Err(invalid("oversized or repeated AddHyphen data file list"));
+            return Err(PqtyError::usage(
+                "oversized or repeated AddHyphen data file list",
+            ));
         }
         files.push(file.to_string());
     }
@@ -446,7 +448,7 @@ fn optional_files(
 fn minimum(fields: &mut BTreeMap<String, String>, key: &str) -> Result<u8, PqtyError> {
     fields
         .remove(key)
-        .ok_or_else(|| invalid(format!("AddHyphen is missing {key}")))?
+        .ok_or_else(|| PqtyError::usage(format!("AddHyphen is missing {key}")))?
         .parse()
-        .map_err(|_| invalid(format!("invalid AddHyphen {key}")))
+        .map_err(|_| PqtyError::usage(format!("invalid AddHyphen {key}")))
 }

@@ -715,7 +715,7 @@ pub(crate) fn invalid_artifact_text(value: &str) -> bool {
     value.is_empty() || value.chars().any(char::is_control)
 }
 
-fn validate_sha256_colon(value: &str, label: &str) -> Result<(), PqtyError> {
+pub(crate) fn validate_sha256_colon(value: &str, label: &str) -> Result<(), PqtyError> {
     if value
         .strip_prefix("sha256:")
         .is_some_and(|digest| lowercase_hex(digest, 64))

@@ -12,7 +12,8 @@ use super::model::basename;
 use crate::{
     Artifact, ArtifactFormat, MAX_CLOSURE_RUNFILES, MAX_CONTAINER_COMPRESSED_BYTES,
     MAX_PROVIDER_RUNFILES, MAX_TLPDB_PACKAGES, PqtyError, Selection, digest_bytes,
-    invalid_artifact_text, lowercase_hex, validate_provider_identifier, validate_tds_path,
+    invalid_artifact_text, lowercase_hex, validate_provider_identifier, validate_sha256_colon,
+    validate_tds_path,
 };
 
 /// Schema of the registry entry point, `registry.json`.
@@ -188,13 +189,13 @@ impl RegistryRoot {
         validate_provider_identifier(&self.id, "registry id")?;
         for (id, reference) in &self.snapshots {
             validate_provider_identifier(id, "registry snapshot")?;
-            validate_digest(&reference.digest, "registry snapshot digest")?;
-            validate_digest(&reference.community.digest, "registry snapshot digest")?;
+            validate_sha256_colon(&reference.digest, "registry snapshot digest")?;
+            validate_sha256_colon(&reference.community.digest, "registry snapshot digest")?;
         }
         if self.snapshots.contains_key(&self.latest) {
             Ok(())
         } else {
-            Err(invalid(format!(
+            Err(PqtyError::usage(format!(
                 "registry {} names an unpublished latest snapshot {}",
                 self.id, self.latest
             )))
@@ -212,14 +213,14 @@ impl RegistrySnapshot {
         validate_provider_identifier(&self.registry, "registry id")?;
         validate_provider_identifier(&self.snapshot, "registry snapshot")?;
         if self.packages.len() > MAX_TLPDB_PACKAGES {
-            return Err(invalid("registry snapshot has too many packages"));
+            return Err(PqtyError::usage("registry snapshot has too many packages"));
         }
         let mut files = 0_usize;
         for (name, release) in &self.packages {
             release.validate(name)?;
             files += release.files.len();
             if files > MAX_CLOSURE_RUNFILES {
-                return Err(invalid("registry snapshot has too many files"));
+                return Err(PqtyError::usage("registry snapshot has too many files"));
             }
         }
         for (file, requests) in &self.superseded {
@@ -228,15 +229,17 @@ impl RegistrySnapshot {
                 .iter()
                 .any(|request| PackageRequest::parse(request).is_err())
             {
-                return Err(invalid(format!("invalid superseded request for {file}")));
+                return Err(PqtyError::usage(format!(
+                    "invalid superseded request for {file}"
+                )));
             }
         }
         for (name, releases) in &self.older {
             validate_provider_identifier(name, "registry package")?;
             for release in releases.values() {
-                validate_digest(&release.digest, "older release digest")?;
+                validate_sha256_colon(&release.digest, "older release digest")?;
                 if !valid_version(&release.version) {
-                    return Err(invalid(format!("invalid older version of {name}")));
+                    return Err(PqtyError::usage(format!("invalid older version of {name}")));
                 }
             }
         }
@@ -298,7 +301,7 @@ impl PackageHistory {
             release.validate(&self.name)?;
             expected += 1;
             if release.sequence != expected {
-                return Err(invalid(format!(
+                return Err(PqtyError::usage(format!(
                     "package {} has release number {} where {expected} was expected",
                     self.name, release.sequence
                 )));
@@ -309,7 +312,7 @@ impl PackageHistory {
             .keys()
             .any(|sequence| *sequence == 0 || *sequence > expected)
         {
-            return Err(invalid(format!(
+            return Err(PqtyError::usage(format!(
                 "package {} withdraws an unpublished release",
                 self.name
             )));
@@ -359,7 +362,7 @@ impl Release {
     /// Rejects unsafe names, paths, checksums, sizes, and incomplete artifacts.
     pub fn validate(&self, name: &str) -> Result<(), PqtyError> {
         validate_provider_identifier(name, "registry package")?;
-        let context = |message: &str| invalid(format!("package {name} {message}"));
+        let context = |message: &str| PqtyError::usage(format!("package {name} {message}"));
         if !valid_version(&self.version) || self.sequence == 0 {
             return Err(context("has an invalid version or release number"));
         }
@@ -408,7 +411,9 @@ impl PackageRequest {
         validate_provider_identifier(name, "package name")?;
         let version = version.filter(|version| *version != "*");
         if version.is_some_and(|version| !valid_version(version)) {
-            return Err(invalid(format!("invalid version for package {name}")));
+            return Err(PqtyError::usage(format!(
+                "invalid version for package {name}"
+            )));
         }
         Ok(Self {
             name: name.to_string(),
@@ -442,7 +447,7 @@ pub(crate) fn validate_artifacts<'a>(
     artifacts: &[Artifact],
     files: impl Iterator<Item = &'a str>,
 ) -> Result<(), PqtyError> {
-    let context = |message: &str| invalid(format!("package {provider} {message}"));
+    let context = |message: &str| PqtyError::usage(format!("package {provider} {message}"));
     if artifacts.is_empty() || artifacts.len() > MAX_ARTIFACTS {
         return Err(context("must have between 1 and 64 artifacts"));
     }
@@ -496,7 +501,9 @@ fn validate_canonical_path(path: &str) -> Result<(), PqtyError> {
         || Path::new(path).starts_with("tlpkg")
         || Path::new(path).starts_with("bin")
     {
-        return Err(invalid(format!("not a canonical TDS path: {path}")));
+        return Err(PqtyError::usage(format!(
+            "not a canonical TDS path: {path}"
+        )));
     }
     Ok(())
 }
@@ -512,37 +519,24 @@ fn validate_checksum(checksum: &str) -> Result<(), PqtyError> {
     if valid {
         Ok(())
     } else {
-        Err(invalid(format!("invalid artifact checksum: {checksum}")))
-    }
-}
-
-fn validate_digest(digest: &str, label: &str) -> Result<(), PqtyError> {
-    if digest
-        .strip_prefix("sha256:")
-        .is_some_and(|hex| lowercase_hex(hex, 64))
-    {
-        Ok(())
-    } else {
-        Err(invalid(format!("invalid {label}: {digest}")))
+        Err(PqtyError::usage(format!(
+            "invalid artifact checksum: {checksum}"
+        )))
     }
 }
 
 fn validate_document(schema: &str, expected: &str, requires: &[String]) -> Result<(), PqtyError> {
     if schema != expected {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "unsupported registry document {schema}; expected {expected}"
         )));
     }
     if let Some(feature) = requires.first() {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "this registry requires `{feature}`, which this pqty does not support; update pqty"
         )));
     }
     Ok(())
-}
-
-fn invalid(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }
 
 #[cfg(test)]
