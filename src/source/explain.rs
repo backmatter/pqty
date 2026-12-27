@@ -76,7 +76,7 @@ fn why_chain(
         let satisfies = if node.satisfies.is_empty() {
             String::new()
         } else {
-            format!(" \\usepackage{{{}}}", node.satisfies.join(", "))
+            format!(" ({})", node.satisfies.join(", "))
         };
         println!("{indent}↑ requested directly{satisfies}");
     }
