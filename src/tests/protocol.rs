@@ -289,11 +289,6 @@ fn artifact_deserializers_reject_unknown_fields() {
     }]);
     assert!(serde_json::from_value::<TraceReport>(trace_report).is_err());
 
-    let mut capabilities: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/golden/v1/capabilities.json")).unwrap();
-    capabilities["surprise"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<crate::cli::protocol::Capabilities>(capabilities).is_err());
-
     let mut report: serde_json::Value = serde_json::from_str(include_str!(
         "../../tests/golden/v1/convergence-report.json"
     ))

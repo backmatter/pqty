@@ -1,19 +1,24 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::cli::args::{Cli, Command, RegistryAction, RemoteSelector};
+use crate::cli::args::{
+    Cli, Command, ConvergeArgs, FontMapsArgs, InstallArgs, LanguagesArgs, LockArgs, MirrorArgs,
+    PackageArgs, PackageFileArgs, RegistryAction, RegistryArgs, RemoteSelector, RequireArgs,
+    ResolveArgs, TreeArgs, WhyArgs,
+};
 use crate::cli::config::Config;
 use crate::cli::index::{IndexSource, RegistrySelection, TexliveSource, merge_requests};
+use crate::cli::project;
 use crate::cli::protocol::Capabilities;
 use crate::registry::{PublicKey, SigningKey};
 use crate::{
-    BibliographyKind, ConsumerRequirements, ConvergenceStatus, LockFile, PackageRequest, PqtyError,
-    RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex, byte_source,
-    converge_trace, fail_on_unresolved_packages, hydrate_lock, install_locked_with_policy,
-    load_convergence_index, load_tlpdb_index, normalized_consumer_requirements, print_explanation,
-    print_tree, print_why, progress, read_lock, read_trace, require_runtime, resolve,
-    scan_cli_project, stable_convergence_report, tlnet_base_from_tlpdb_url, tree_matches_lock,
-    validate_lock, validate_materialized_lock, validate_tlpdb_digest, write_lock,
+    BibliographyKind, ConsumerRequirements, ConvergenceStatus, InputKind, LockFile, LockStage,
+    PackageRequest, PqtyError, RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex,
+    byte_source, converge_trace, fail_on_unresolved_packages, hydrate_lock,
+    install_locked_with_policy, load_convergence_index, load_tlpdb_index,
+    normalized_consumer_requirements, print_explanation, print_tree, print_why, progress,
+    read_lock, read_trace, require_runtime, resolve, scan_cli_project, stable_convergence_report,
+    tlnet_base_from_tlpdb_url, tree_matches_lock, validate_lock, validate_tlpdb_digest, write_lock,
 };
 
 pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
@@ -35,13 +40,25 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         no_config: cli.no_config,
     };
     match cli.command {
-        command @ (Command::Add { .. }
-        | Command::Remove { .. }
-        | Command::Update
-        | Command::Search { .. }
-        | Command::Suggest { .. }
-        | Command::Info { .. }) => run_project(&context, &command),
-        command @ Command::Registry { .. } => run_registry(&context, command),
+        Command::Add { names } => {
+            context.require_config()?;
+            project::add(
+                &context.registry_selection()?,
+                context.registry.as_deref(),
+                context.registry_key.as_deref(),
+                context.snapshot.is_some() || context.registry.is_some(),
+                &names,
+            )
+        }
+        Command::Remove { names } => {
+            context.require_config()?;
+            project::remove(&names)
+        }
+        Command::Update => run_update(&context),
+        Command::Search { query } => project::search(&context.registry_selection()?, &query),
+        Command::Suggest { files } => run_suggest(&context, &files),
+        Command::Info { name } => project::info(&context.registry_selection()?, &name),
+        Command::Registry(args) => run_registry(&context, args),
         Command::Bundle {
             lock,
             store,
@@ -59,10 +76,10 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
             let imported = crate::import_bundle(&bundle, &context.config.store_dir(store))?;
             crate::write_lock(&lock, &imported)
         }
-        Command::Capabilities { schema } => run_capabilities(&schema),
-        command @ Command::Package { .. } => run_package(&context, command),
-        command @ Command::Mirror { .. } => run_mirror(&context, command),
-        command @ Command::PackageFile { .. } => run_package_file(&context, command),
+        Command::Capabilities { schema: _ } => publish_json(&Capabilities::current(), None),
+        Command::Package(args) => run_package(&context, args),
+        Command::Mirror(args) => run_mirror(&context, args),
+        Command::PackageFile(args) => run_package_file(&context, args),
         Command::Files {
             lock,
             store,
@@ -85,34 +102,22 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
             )?;
             Ok(())
         }
-        Command::FontMaps {
-            lock,
-            tlpdb,
-            tlpdb_url,
-            output,
-        } => {
-            let lock = read_lock(&lock)?;
-            let (index, _) = load_convergence_index(
-                &lock,
-                tlpdb,
-                tlpdb_url,
-                context.offline,
-                context.allow_insecure,
-            )?;
-            publish_json(&index.font_map_manifest(&lock)?, output.as_deref())
-        }
-        command @ Command::Languages { .. } => run_languages(&context, command),
-        command @ Command::Scan { .. } => run_scan(&context, command),
-        command @ Command::Explain { .. } => run_explain(&context, command),
-        command @ Command::Tree { .. } => run_tree(&context, command),
-        command @ Command::Why { .. } => run_why(&context, command),
-        command @ Command::Resolve { .. } => run_resolve(&context, command),
-        command @ Command::Install { .. } => run_install(&context, command),
-        command @ Command::Lock { .. } => run_lock(&context, command),
-        command @ Command::Env { .. } => run_env(command),
-        command @ Command::CheckTrace { .. } => run_check_trace(command),
-        command @ Command::Converge { .. } => run_converge(&context, command),
-        command @ Command::Require { .. } => run_require(&context, command),
+        Command::FontMaps(args) => run_font_maps(&context, args),
+        Command::Languages(args) => run_languages(&context, args),
+        Command::Scan { root } => run_scan(&context, root),
+        Command::Explain { root } => run_explain(&context, root),
+        Command::Tree(args) => run_tree(&context, args),
+        Command::Why(args) => run_why(&context, args),
+        Command::Resolve(args) => run_resolve(&context, args),
+        Command::Install(args) => run_install(&context, args),
+        Command::Lock(args) => run_lock(&context, args),
+        Command::Env { lock, output } => publish_json(
+            &ResolvedEnvironment::from_lock(&read_lock(&lock)?)?,
+            output.as_deref(),
+        ),
+        Command::CheckTrace { lock, trace } => run_check_trace(&lock, &trace),
+        Command::Converge(args) => run_converge(&context, args),
+        Command::Require(args) => run_require(&context, args),
     }
 }
 
@@ -130,6 +135,16 @@ struct ExecutionContext {
 }
 
 impl ExecutionContext {
+    /// Refuse to edit a `pqty.toml` that the caller asked to ignore.
+    fn require_config(&self) -> Result<(), PqtyError> {
+        if self.no_config {
+            return Err(PqtyError::usage(
+                "this command edits pqty.toml and cannot run with --no-config",
+            ));
+        }
+        Ok(())
+    }
+
     /// The package index for a resolving command.
     ///
     /// A TeX Live database that the caller or pqty.toml names supplies the
@@ -214,56 +229,26 @@ impl ExecutionContext {
     }
 }
 
-fn run_project(context: &ExecutionContext, command: &Command) -> Result<(), PqtyError> {
-    use crate::cli::project;
-    if context.no_config
-        && matches!(
-            command,
-            Command::Add { .. } | Command::Remove { .. } | Command::Update
-        )
-    {
-        return Err(PqtyError::Usage(
-            "this command edits pqty.toml and cannot run with --no-config".into(),
-        ));
-    }
-    match command {
-        Command::Add { names } => project::add(
-            &context.registry_selection()?,
-            context.registry.as_deref(),
-            context.registry_key.as_deref(),
-            context.snapshot.is_some() || context.registry.is_some(),
-            names,
-        ),
-        Command::Remove { names } => project::remove(names),
-        Command::Update => {
-            let mut selection = context.registry_selection()?;
-            // Without an explicit date this moves to the newest snapshot, not
-            // to the one pqty.toml already names.
-            selection.snapshot = context.snapshot.as_ref().and_then(RemoteSelector::snapshot);
-            project::update(
-                &selection,
-                context
-                    .config
-                    .snapshot()
-                    .and_then(RemoteSelector::snapshot)
-                    .as_deref(),
-            )
-        }
-        Command::Search { query } => project::search(&context.registry_selection()?, query),
-        Command::Suggest { files } => {
-            let snapshot = context.registry_selection()?.client()?.open_community()?;
-            let files = files
-                .iter()
-                .map(|file| (file.as_str(), snapshot.suppliers(file)))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            publish_json(
-                &serde_json::json!({"schema": "pqty.suggestions/v1", "files": files}),
-                None,
-            )
-        }
-        Command::Info { name } => project::info(&context.registry_selection()?, name),
-        _ => unreachable!("project handler received another command"),
-    }
+fn run_update(context: &ExecutionContext) -> Result<(), PqtyError> {
+    context.require_config()?;
+    let mut selection = context.registry_selection()?;
+    // Without an explicit date this moves to the newest snapshot, not
+    // to the one pqty.toml already names.
+    selection.snapshot = context.snapshot.as_ref().and_then(RemoteSelector::snapshot);
+    let current = context.config.snapshot().and_then(RemoteSelector::snapshot);
+    project::update(&selection, current.as_deref())
+}
+
+fn run_suggest(context: &ExecutionContext, files: &[String]) -> Result<(), PqtyError> {
+    let snapshot = context.registry_selection()?.client()?.open_community()?;
+    let files = files
+        .iter()
+        .map(|file| (file.as_str(), snapshot.suppliers(file)))
+        .collect::<BTreeMap<_, _>>();
+    publish_json(
+        &serde_json::json!({"schema": "pqty.suggestions/v1", "files": files}),
+        None,
+    )
 }
 
 /// Environment variable with the secret half of a registry key.
@@ -282,10 +267,7 @@ fn write_private(path: &Path, text: &str) -> Result<(), PqtyError> {
     options
         .open(path)
         .and_then(|mut file| writeln!(file, "{text}"))
-        .map_err(|source| PqtyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
+        .map_err(PqtyError::io(path))
 }
 
 fn run_registry_action(
@@ -339,17 +321,14 @@ fn run_registry_action(
     Ok(())
 }
 
-fn run_registry(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Registry {
+fn run_registry(context: &ExecutionContext, args: RegistryArgs) -> Result<(), PqtyError> {
+    let RegistryArgs {
         action,
         tlpdb,
         remote,
         tlpdb_sha256,
         runtime_files,
-    } = command
-    else {
-        unreachable!("registry handler received another command")
-    };
+    } = args;
     if let Some(action) = action {
         return run_registry_action(context, action);
     }
@@ -377,26 +356,13 @@ fn run_registry(context: &ExecutionContext, command: Command) -> Result<(), Pqty
     publish_json(&artifact, None)
 }
 
-fn run_package(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Package {
-        provider,
-        file,
-        tlpdb,
-        tlpdb_url,
-        remote,
-        tlpdb_sha256,
-        store,
-        output,
-    } = command
-    else {
-        unreachable!("package handler received another command")
-    };
-    let index_source = context.index_source(tlpdb, tlpdb_url, remote)?;
+fn run_package(context: &ExecutionContext, args: PackageArgs) -> Result<(), PqtyError> {
+    let index_source = context.index_source(args.tlpdb, args.tlpdb_url, args.remote)?;
     let index = index_source.load()?;
-    if let Some(expected) = tlpdb_sha256 {
+    if let Some(expected) = args.tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
-    let provider = match (provider, file) {
+    let provider = match (args.provider, args.file) {
         (Some(provider), None) => provider,
         (None, Some(file)) => crate::provider_for_file(&index, &file)?,
         _ => {
@@ -406,76 +372,52 @@ fn run_package(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
         }
     };
     let source = byte_source(index_source.request(), &index)?;
-    let package =
-        crate::prepare_package(&index, &provider, &source, &context.config.store_dir(store))?;
-    publish_json(&package, output.as_deref())
+    let package = crate::prepare_package(
+        &index,
+        &provider,
+        &source,
+        &context.config.store_dir(args.store),
+    )?;
+    publish_json(&package, args.output.as_deref())
 }
 
-fn run_mirror(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Mirror {
-        tlpdb,
-        tlpdb_url,
-        remote,
-        tlpdb_sha256,
-        store,
-        output,
-    } = command
-    else {
-        unreachable!("mirror handler received another command")
-    };
+fn run_mirror(context: &ExecutionContext, args: MirrorArgs) -> Result<(), PqtyError> {
     let registry = context.config.registry_request(
-        tlpdb_url,
-        remote,
+        args.tlpdb_url,
+        args.remote,
         context.offline,
         context.allow_insecure,
     )?;
-    let index = load_tlpdb_index(tlpdb, registry.as_ref())?;
-    if let Some(expected) = tlpdb_sha256 {
+    let index = load_tlpdb_index(args.tlpdb, registry.as_ref())?;
+    if let Some(expected) = args.tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
     crate::mirror_packages(
         &index,
         &byte_source(registry.as_ref(), &index)?,
-        &context.config.store_dir(store),
-        &output,
+        &context.config.store_dir(args.store),
+        &args.output,
     )
 }
 
-fn run_package_file(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::PackageFile {
-        manifest,
-        store,
-        path,
-        output,
-    } = command
-    else {
-        unreachable!("package handler received another command")
-    };
-
+fn run_package_file(context: &ExecutionContext, args: PackageFileArgs) -> Result<(), PqtyError> {
     let bytes = crate::store::read_bounded(
-        std::fs::File::open(&manifest).map_err(|source| PqtyError::Io {
-            path: manifest.clone(),
-            source,
-        })?,
+        std::fs::File::open(&args.manifest).map_err(PqtyError::io(&args.manifest))?,
         crate::MAX_TLPDB_EXPANDED_BYTES,
         "package manifest",
     )?;
     let package: crate::PackageManifest = serde_json::from_slice(&bytes)?;
-    crate::export_package_file(&package, &context.config.store_dir(store), &path, &output)?;
-    Ok(())
-}
-
-fn run_capabilities(_schema: &str) -> Result<(), PqtyError> {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&Capabilities::current())?
-    );
+    crate::export_package_file(
+        &package,
+        &context.config.store_dir(args.store),
+        &args.path,
+        &args.output,
+    )?;
     Ok(())
 }
 
 fn publish_json(value: &impl serde::Serialize, output: Option<&Path>) -> Result<(), PqtyError> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
+    let bytes = crate::json_document(value)?;
     if let Some(output) = output {
         crate::atomic_write(output, &bytes)
     } else {
@@ -483,140 +425,102 @@ fn publish_json(value: &impl serde::Serialize, output: Option<&Path>) -> Result<
         std::io::stdout()
             .lock()
             .write_all(&bytes)
-            .map_err(|source| PqtyError::Io {
-                path: "<stdout>".into(),
-                source,
-            })
+            .map_err(PqtyError::io(Path::new("<stdout>")))
     }
 }
 
-fn run_languages(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Languages {
-        lock,
-        languages,
-        tlpdb,
-        tlpdb_url,
-        output,
-    } = command
-    else {
-        unreachable!("languages handler received another command")
-    };
-    let index = if let Some(lock) = lock {
+fn run_font_maps(context: &ExecutionContext, args: FontMapsArgs) -> Result<(), PqtyError> {
+    let lock = read_lock(&args.lock)?;
+    let (index, _) = load_convergence_index(
+        &lock,
+        args.tlpdb,
+        args.tlpdb_url,
+        context.offline,
+        context.allow_insecure,
+    )?;
+    publish_json(&index.font_map_manifest(&lock)?, args.output.as_deref())
+}
+
+fn run_languages(context: &ExecutionContext, args: LanguagesArgs) -> Result<(), PqtyError> {
+    let index = if let Some(lock) = args.lock {
         load_convergence_index(
             &read_lock(&lock)?,
-            tlpdb,
-            tlpdb_url,
+            args.tlpdb,
+            args.tlpdb_url,
             context.offline,
             context.allow_insecure,
         )?
         .0
     } else {
-        context.index_source(tlpdb, tlpdb_url, None)?.load()?
+        context
+            .index_source(args.tlpdb, args.tlpdb_url, None)?
+            .load()?
     };
-    publish_json(&index.resolve_languages(&languages)?, output.as_deref())
+    publish_json(
+        &index.resolve_languages(&args.languages)?,
+        args.output.as_deref(),
+    )
 }
 
-fn run_scan(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Scan { root } = command else {
-        unreachable!("scan handler received another command");
-    };
+fn run_scan(context: &ExecutionContext, root: PathBuf) -> Result<(), PqtyError> {
     let lock = context.scan(root)?;
     validate_lock(&lock)?;
-    println!("{}", serde_json::to_string_pretty(&lock)?);
-    Ok(())
+    publish_json(&lock, None)
 }
 
-fn run_explain(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Explain { root } = command else {
-        unreachable!("explain handler received another command");
-    };
+fn run_explain(context: &ExecutionContext, root: PathBuf) -> Result<(), PqtyError> {
     print_explanation(&context.scan(root)?);
     Ok(())
 }
 
-fn run_tree(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Tree {
-        root,
-        tlpdb,
-        tlpdb_url,
-        remote,
-    } = command
-    else {
-        unreachable!("tree handler received another command");
-    };
-    let mut lock = context.scan(root)?;
-    let index = context.index_source(tlpdb, tlpdb_url, remote)?.load()?;
+fn run_tree(context: &ExecutionContext, args: TreeArgs) -> Result<(), PqtyError> {
+    let mut lock = context.scan(args.root)?;
+    let index = context
+        .index_source(args.tlpdb, args.tlpdb_url, args.remote)?
+        .load()?;
     resolve(&mut lock, &index);
     print_tree(&lock);
     Ok(())
 }
 
-fn run_why(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Why {
-        root,
-        provider,
-        tlpdb,
-        tlpdb_url,
-        remote,
-    } = command
-    else {
-        unreachable!("why handler received another command");
-    };
-    let mut lock = context.scan(root)?;
-    let index = context.index_source(tlpdb, tlpdb_url, remote)?.load()?;
+fn run_why(context: &ExecutionContext, args: WhyArgs) -> Result<(), PqtyError> {
+    let mut lock = context.scan(args.root)?;
+    let index = context
+        .index_source(args.tlpdb, args.tlpdb_url, args.remote)?
+        .load()?;
     resolve(&mut lock, &index);
-    print_why(&lock, &provider);
+    print_why(&lock, &args.provider);
     Ok(())
 }
 
-fn run_resolve(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Resolve {
-        root,
-        tlpdb,
-        tlpdb_url,
-        remote,
-        output,
-    } = command
-    else {
-        unreachable!("resolve handler received another command");
-    };
-    let mut lock = context.scan(root)?;
-    let index_source = context.index_source(tlpdb, tlpdb_url, remote)?;
+fn run_resolve(context: &ExecutionContext, args: ResolveArgs) -> Result<(), PqtyError> {
+    let mut lock = context.scan(args.root)?;
+    let index_source = context.index_source(args.tlpdb, args.tlpdb_url, args.remote)?;
     let index = index_source.load()?;
     resolve(&mut lock, &index);
     suggest_packages(&lock, &context.suggestions(&lock, &index_source, &index));
     validate_lock(&lock)?;
-    match output {
+    match args.output {
         Some(path) => {
             write_lock(&path, &lock)?;
             println!("wrote {}", path.display());
         }
-        None => println!("{}", serde_json::to_string_pretty(&lock)?),
+        None => publish_json(&lock, None)?,
     }
     Ok(())
 }
 
-fn run_install(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Install {
-        lock,
-        store,
-        out,
-        link,
-        reuse_matching_tree,
-    } = command
-    else {
-        unreachable!("install handler received another command");
-    };
-    let lock = read_lock(&lock)?;
-    if reuse_matching_tree && tree_matches_lock(&lock, &out) {
-        println!("environment already installed: {}", out.display());
+fn run_install(context: &ExecutionContext, args: InstallArgs) -> Result<(), PqtyError> {
+    let lock = read_lock(&args.lock)?;
+    if args.reuse_matching_tree && tree_matches_lock(&lock, &args.out) {
+        println!("environment already installed: {}", args.out.display());
         return Ok(());
     }
     let report = install_locked_with_policy(
         &lock,
-        &context.config.store_dir(store),
-        &out,
-        link,
+        &context.config.store_dir(args.store),
+        &args.out,
+        args.link,
         context.offline,
         context.allow_insecure,
     )?;
@@ -624,8 +528,8 @@ fn run_install(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
     Ok(())
 }
 
-fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Lock {
+fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError> {
+    let LockArgs {
         root,
         tlpdb,
         tlpdb_url,
@@ -636,10 +540,7 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
         tlpdb_sha256,
         store,
         output,
-    } = command
-    else {
-        unreachable!("lock handler received another command");
-    };
+    } = args;
     let scanned = context.scan(root)?;
     let index_source = context.index_source(tlpdb.clone(), tlpdb_url, remote)?;
     let consumer_requirements =
@@ -683,12 +584,7 @@ fn run_lock(context: &ExecutionContext, command: Command) -> Result<(), PqtyErro
     }
     let languages = index.resolve_languages(&required_languages)?;
     required_files.extend(languages.runtime_files());
-    required_providers.extend(
-        languages
-            .languages
-            .into_iter()
-            .map(|language| language.provider),
-    );
+    required_providers.extend(languages.providers());
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;
     let source = byte_source(index_source.request(), &index)?;
@@ -725,35 +621,10 @@ fn publish_refreshed_lock(lock: &LockFile, output: &Path) -> Result<(), PqtyErro
     Ok(())
 }
 
-fn run_env(command: Command) -> Result<(), PqtyError> {
-    let Command::Env { lock, output } = command else {
-        unreachable!("env handler received another command");
-    };
-    let environment = ResolvedEnvironment::from_lock(&read_lock(&lock)?)?;
-    let mut bytes = serde_json::to_vec_pretty(&environment)?;
-    bytes.push(b'\n');
-    if let Some(output) = output {
-        crate::atomic_write(&output, &bytes)?;
-    } else {
-        use std::io::Write as _;
-        std::io::stdout()
-            .lock()
-            .write_all(&bytes)
-            .map_err(|source| PqtyError::Io {
-                path: PathBuf::from("<stdout>"),
-                source,
-            })?;
-    }
-    Ok(())
-}
-
-fn run_check_trace(command: Command) -> Result<(), PqtyError> {
-    let Command::CheckTrace { lock, trace } = command else {
-        unreachable!("check-trace handler received another command");
-    };
-    let environment = ResolvedEnvironment::from_lock(&read_lock(&lock)?)?;
-    let report = environment.reconcile_trace(&read_trace(&trace)?)?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+fn run_check_trace(lock: &Path, trace: &Path) -> Result<(), PqtyError> {
+    let environment = ResolvedEnvironment::from_lock(&read_lock(lock)?)?;
+    let report = environment.reconcile_trace(&read_trace(trace)?)?;
+    publish_json(&report, None)?;
     if report.missing.is_empty() {
         Ok(())
     } else {
@@ -764,31 +635,20 @@ fn run_check_trace(command: Command) -> Result<(), PqtyError> {
     }
 }
 
-fn run_converge(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Converge {
-        lock,
-        trace,
-        tlpdb,
-        tlpdb_url,
-        store,
-        output,
-    } = command
-    else {
-        unreachable!("converge handler received another command");
-    };
-    let mut locked = read_lock(&lock)?;
-    let trace = read_trace(&trace)?;
+fn run_converge(context: &ExecutionContext, args: ConvergeArgs) -> Result<(), PqtyError> {
+    let mut locked = read_lock(&args.lock)?;
+    let trace = read_trace(&args.trace)?;
     if let Some(report) = stable_convergence_report(&locked, &trace)? {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-        if let Some(output) = output {
+        publish_json(&report, None)?;
+        if let Some(output) = args.output {
             write_lock(&output, &locked)?;
         }
         return Ok(());
     }
     let (index, registry) = load_convergence_index(
         &locked,
-        tlpdb,
-        tlpdb_url,
+        args.tlpdb,
+        args.tlpdb_url,
         context.offline,
         context.allow_insecure,
     )?;
@@ -798,18 +658,18 @@ fn run_converge(context: &ExecutionContext, command: Command) -> Result<(), Pqty
         &trace,
         &index,
         &source,
-        &context.config.store_dir(store),
+        &context.config.store_dir(args.store),
     )?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    publish_json(&report, None)?;
     match report.status {
         ConvergenceStatus::Stable => {
-            if let Some(output) = output {
+            if let Some(output) = args.output {
                 write_lock(&output, &locked)?;
             }
             Ok(())
         }
         ConvergenceStatus::Changed => {
-            write_lock(&output.unwrap_or(lock), &locked)?;
+            write_lock(&args.output.unwrap_or(args.lock), &locked)?;
             Ok(())
         }
         ConvergenceStatus::Unresolved => Err(PqtyError::Usage(format!(
@@ -819,8 +679,8 @@ fn run_converge(context: &ExecutionContext, command: Command) -> Result<(), Pqty
     }
 }
 
-fn run_require(context: &ExecutionContext, command: Command) -> Result<(), PqtyError> {
-    let Command::Require {
+fn run_require(context: &ExecutionContext, args: RequireArgs) -> Result<(), PqtyError> {
+    let RequireArgs {
         lock,
         mut files,
         mut providers,
@@ -829,10 +689,7 @@ fn run_require(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
         tlpdb_url,
         store,
         output,
-    } = command
-    else {
-        unreachable!("require handler received another command");
-    };
+    } = args;
     if files.is_empty() && providers.is_empty() && languages.is_empty() {
         return Err(PqtyError::Usage(
             "`require` needs at least one --file, --provider, or --language".to_string(),
@@ -849,12 +706,7 @@ fn run_require(context: &ExecutionContext, command: Command) -> Result<(), PqtyE
     let source = byte_source(registry.as_ref(), &index)?;
     let languages = index.resolve_languages(&languages)?;
     files.extend(languages.runtime_files());
-    providers.extend(
-        languages
-            .languages
-            .into_iter()
-            .map(|language| language.provider),
-    );
+    providers.extend(languages.providers());
     require_runtime(&mut locked, &index, &files, &providers)?;
     hydrate_lock(
         &mut locked,
@@ -900,7 +752,7 @@ fn reuse_lock(
     let Ok(existing) = read_lock(output) else {
         return None;
     };
-    if validate_materialized_lock(&existing).is_err()
+    if existing.stage != LockStage::Exact
         || resolution_requirements(scanned) != resolution_requirements(&existing)
         || !selection_matches(&existing)
         || existing.consumer_requirements != *consumer_requirements
@@ -924,7 +776,7 @@ fn refresh_local_lock(
         return None;
     }
     let existing = read_lock(output).ok()?;
-    if validate_materialized_lock(&existing).is_err()
+    if existing.stage != LockStage::Exact
         || existing.selections != index.selections()
         || existing.registries != index.registries()
         || resolution_requirements(scanned) != resolution_requirements(&existing)
@@ -980,7 +832,7 @@ fn request_location<'a>(
         return scanned
             .inputs
             .iter()
-            .find(|input| input.kind == crate::InputKind::Font && input.name == name)
+            .find(|input| input.kind == InputKind::Font && input.name == name)
             .map(|input| &input.source);
     }
     scanned
@@ -1054,62 +906,39 @@ fn has_metadata_digest(registry: &crate::Registry, expected: Option<&str>) -> bo
 /// Only these declarations affect package resolution. Locations, source
 /// digests, graphics, and bibliography database paths remain
 /// important lock data, but changing them cannot change the provider closure.
-fn resolution_requirements(lock: &LockFile) -> BTreeSet<(String, String, bool)> {
-    let mut requirements = BTreeSet::new();
-    if let Some(class) = &lock.document_class {
-        requirements.insert((
-            "class".to_string(),
-            class.name.clone(),
-            class.resolved_path.is_some(),
-        ));
-    }
-    requirements.extend(lock.loaded_classes.iter().map(|class| {
-        (
-            "class".to_string(),
-            class.name.clone(),
-            class.resolved_path.is_some(),
-        )
-    }));
-    requirements.extend(lock.packages.iter().map(|package| {
-        (
-            "package".to_string(),
-            package.name.clone(),
-            package.resolved_path.is_some(),
-        )
-    }));
-    requirements.extend(
-        lock.inputs
-            .iter()
-            .filter_map(|input| {
-                let kind = match input.kind {
-                    crate::InputKind::Input => "input",
-                    crate::InputKind::Library => "library",
-                    crate::InputKind::Font => "font",
-                    crate::InputKind::Include | crate::InputKind::IncludeOnly => return None,
-                };
-                Some((kind, input))
-            })
-            .map(|(kind, input)| {
-                (
-                    kind.to_string(),
-                    input.name.clone(),
-                    input.resolved_path.is_some(),
-                )
-            }),
-    );
-    requirements.extend(
-        lock.bibliographies
-            .iter()
-            .filter(|record| matches!(record.kind, BibliographyKind::BibliographyStyle))
-            .map(|record| {
-                (
-                    "bibliography-style".to_string(),
-                    record.name.clone(),
-                    record.resolved_path.is_some(),
-                )
-            }),
-    );
-    requirements
+fn resolution_requirements(lock: &LockFile) -> BTreeSet<(&str, &str, bool)> {
+    let classes = lock.document_class.iter().chain(&lock.loaded_classes);
+    let inputs = lock.inputs.iter().filter_map(|input| {
+        let kind = match input.kind {
+            InputKind::Input => "input",
+            InputKind::Library => "library",
+            InputKind::Font => "font",
+            InputKind::Include | InputKind::IncludeOnly => return None,
+        };
+        Some((kind, input.name.as_str(), input.resolved_path.is_some()))
+    });
+    let styles = lock
+        .bibliographies
+        .iter()
+        .filter(|record| matches!(record.kind, BibliographyKind::BibliographyStyle));
+    classes
+        .map(|class| ("class", class.name.as_str(), class.resolved_path.is_some()))
+        .chain(lock.packages.iter().map(|package| {
+            (
+                "package",
+                package.name.as_str(),
+                package.resolved_path.is_some(),
+            )
+        }))
+        .chain(inputs)
+        .chain(styles.map(|style| {
+            (
+                "bibliography-style",
+                style.name.as_str(),
+                style.resolved_path.is_some(),
+            )
+        }))
+        .collect()
 }
 
 /// Name the scanned packages no provider ships: the lock leaves them out, and
@@ -1149,7 +978,7 @@ fn request_files(name: &str) -> [String; 3] {
 }
 
 /// Unselected registry packages by the missing file they ship.
-type Suggestions = std::collections::BTreeMap<String, Vec<String>>;
+type Suggestions = BTreeMap<String, Vec<String>>;
 
 impl ExecutionContext {
     /// Which registry packages ship what `lock` is missing. A TeX Live database
