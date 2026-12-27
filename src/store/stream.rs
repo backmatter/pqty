@@ -1,5 +1,6 @@
 //! Bounded content copying shared by package ingestion and exports.
-use crate::PqtyError;
+use crate::{MAX_ARCHIVE_ENTRY_BYTES, PqtyError};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
@@ -71,9 +72,34 @@ pub(super) fn copy_hashed(
     Ok((hex::encode(hash.finalize()), size))
 }
 
-pub(super) fn digest_file(path: &Path, limit: u64) -> Result<(String, u64), PqtyError> {
+pub(super) fn digest_file(path: &Path) -> Result<(String, u64), PqtyError> {
     let mut file = std::fs::File::open(path).map_err(PqtyError::io(path))?;
-    copy_hashed(&mut file, &mut std::io::sink(), limit, path)
+    copy_hashed(
+        &mut file,
+        &mut std::io::sink(),
+        MAX_ARCHIVE_ENTRY_BYTES,
+        path,
+    )
+}
+
+/// SHA-256 of a value's compact JSON, hashed while it is written.
+pub(super) fn json_fingerprint(value: &impl Serialize) -> Result<String, PqtyError> {
+    let mut writer = HashWriter(Sha256::new());
+    serde_json::to_writer(&mut writer, value)?;
+    Ok(format!("sha256:{}", hex::encode(writer.0.finalize())))
+}
+
+struct HashWriter(Sha256);
+
+impl Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

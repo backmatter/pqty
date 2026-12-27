@@ -1,22 +1,24 @@
+use crate::store::http::read_file_bounded;
 use crate::store::object::{
     STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, emit_artifact_download_plan,
-    emit_container_download_plan, load_store_manifest, matches_file_index, matches_package_digest,
-    package_digest, quarantine_store_entry, store_manifest_path, stored_files, unpack_provider,
-    write_store_manifest,
+    emit_container_download_plan, load_store_manifest, make_read_only, matches_file_index,
+    matches_package_digest, package_digest, quarantine_store_entry, store_manifest_path,
+    store_object_path, stored_files, unpack_provider, write_store_manifest,
 };
+use crate::store::stream::digest_file;
 use crate::store::transaction::{FileGuard, Installation};
 use crate::store::{MaterializeReport, default_cache_dir};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     LinkMode, LockFile, PqtyError, Registry, ResolvedEnvironment, ResolvedPackage,
-    canonical_or_original, usable_parent, validate_materialized_lock,
+    canonical_or_original, json_document, lowercase_hex, usable_parent, validate_materialized_lock,
 };
 
 const MATERIALIZED_MARKER: &str = ".pqty-materialized.json";
@@ -255,21 +257,12 @@ enum StoredProviderState {
 pub(super) fn stored_file_digest(digest: &str) -> Result<&str, PqtyError> {
     digest
         .strip_prefix("sha256:")
-        .filter(|digest| {
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
+        .filter(|digest| lowercase_hex(digest, 64))
         .ok_or_else(|| PqtyError::Usage(format!("invalid stored file digest: {digest}")))
 }
 
-fn file_digest(path: &Path) -> Result<String, PqtyError> {
-    Ok(super::stream::digest_file(path, crate::MAX_ARCHIVE_ENTRY_BYTES)?.0)
-}
-
 fn verify_file_digest(path: &Path, expected: &str) -> Result<(), PqtyError> {
-    let got = file_digest(path)?;
+    let got = digest_file(path)?.0;
     if got == expected {
         Ok(())
     } else {
@@ -298,7 +291,7 @@ fn inspect_stored_provider(
     };
     for file in &manifest.files {
         let digest = stored_file_digest(&file.digest)?;
-        let path = store_dir.join(&digest[..2]).join(digest);
+        let path = store_object_path(store_dir, digest);
         if !path.is_file() {
             return Ok(StoredProviderState::Missing);
         }
@@ -390,7 +383,7 @@ fn materialize_locked(
                 )));
             }
             let digest = stored_file_digest(&file.digest)?;
-            let object = store_dir.join(&digest[..2]).join(digest);
+            let object = store_object_path(store_dir, digest);
             if !store_verified {
                 verify_file_digest(&object, digest)?;
             }
@@ -456,13 +449,12 @@ fn installed_tree_matches(
             if !(kind.is_file() || kind.is_symlink()) {
                 return Ok(false);
             }
-            let Ok(digest) = file_digest(&path) else {
+            let Ok((digest, _)) = digest_file(&path) else {
                 return Ok(false);
             };
             if kind.is_symlink()
                 && (!matches!(mode, LinkMode::Symlink)
-                    || fs::read_link(&path).ok()
-                        != Some(store_dir.join(&digest[..2]).join(&digest)))
+                    || fs::read_link(&path).ok() != Some(store_object_path(store_dir, &digest)))
             {
                 return Ok(false);
             }
@@ -559,20 +551,15 @@ pub(super) fn ensure_replaceable_destination(destination: &Path) -> Result<(), P
             destination.display()
         )));
     }
-    let mut bytes = Vec::new();
-    fs::File::open(&marker_path)
-        .and_then(|file| {
-            file.take(MAX_MATERIALIZED_MARKER_BYTES.saturating_add(1))
-                .read_to_end(&mut bytes)
-        })
-        .map_err(PqtyError::io(&marker_path))?;
+    let bytes = read_file_bounded(&marker_path, MAX_MATERIALIZED_MARKER_BYTES)?;
     let marker: MaterializedTreeMarker = serde_json::from_slice(&bytes).map_err(|_| {
         PqtyError::Usage(format!(
             "refusing to replace TEXMF target with an invalid pqty ownership marker: {}",
             destination.display()
         ))
     })?;
-    if marker.schema != MATERIALIZED_MARKER_SCHEMA || !valid_sha256(&marker.environment_fingerprint)
+    if marker.schema != MATERIALIZED_MARKER_SCHEMA
+        || stored_file_digest(&marker.environment_fingerprint).is_err()
     {
         return Err(PqtyError::Usage(format!(
             "refusing to replace TEXMF target with an unsupported pqty ownership marker: {}",
@@ -593,28 +580,16 @@ fn write_materialized_marker(
         environment_fingerprint: fingerprint.to_string(),
         link_mode: Some(mode_name(mode).to_string()),
     };
-    let mut bytes = serde_json::to_vec_pretty(&marker)?;
-    bytes.push(b'\n');
     let path = root.join(MATERIALIZED_MARKER);
     let mut file = fs::OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&path)
         .map_err(PqtyError::io(&path))?;
-    file.write_all(&bytes).map_err(PqtyError::io(&path))?;
+    file.write_all(&json_document(&marker)?)
+        .map_err(PqtyError::io(&path))?;
     file.sync_all().map_err(PqtyError::io(&path))?;
-    let mut permissions = file.metadata().map_err(PqtyError::io(&path))?.permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&path, permissions).map_err(PqtyError::io(&path))
-}
-
-fn valid_sha256(value: &str) -> bool {
-    value.strip_prefix("sha256:").is_some_and(|digest| {
-        digest.len() == 64
-            && digest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
+    make_read_only(&path)
 }
 
 /// Create a file symlink (platform-specific; unsupported targets fall back to a

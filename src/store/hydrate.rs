@@ -1,7 +1,7 @@
 use crate::source::{font_name, library_files};
 use crate::store::install::stored_file_digest;
 use crate::store::object::{
-    emit_hydration_download_plan, load_store_manifest, materialize_provider,
+    emit_hydration_download_plan, load_store_manifest, materialize_provider, store_object_path,
     validate_closure_resource_limits,
 };
 use crate::store::{MaterializeReport, PackageByteSource};
@@ -315,7 +315,7 @@ impl RuntimeFileIndex {
     ) -> Result<&RuntimeRequests, PqtyError> {
         if !self.requests.contains_key(digest) {
             let digest_hex = stored_file_digest(digest)?;
-            let path = store.join(&digest_hex[..2]).join(digest_hex);
+            let path = store_object_path(store, digest_hex);
             let bytes = super::http::read_file_bounded(&path, crate::MAX_ARCHIVE_ENTRY_BYTES)?;
             // Requests read from damaged bytes would lock the wrong packages.
             if hex::encode(Sha256::digest(&bytes)) != digest_hex {

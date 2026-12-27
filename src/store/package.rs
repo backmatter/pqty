@@ -5,14 +5,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::object::{materialize_provider, provider_integrity, stored_files};
+use super::stream::json_fingerprint;
 use super::{
     MaterializeReport, PackageByteSource,
     file_export::{copy_object, export_outside_store},
 };
 use crate::{
     MAX_ARCHIVE_ENTRY_BYTES, MAX_CONTAINER_EXPANDED_BYTES, MAX_PROVIDER_RUNFILES, ManifestFile,
-    PackageRegistry, PqtyError, Registry, atomic_write, normalize_runfile, resolved_from,
-    resource_kind, usable_parent, validate_provider_identifier, validate_tds_path,
+    PackageRegistry, PqtyError, Registry, lowercase_hex, normalize_runfile, resolved_from,
+    resource_kind, validate_provider_identifier, validate_tds_path, write_creating_parent,
 };
 
 /// Schema for a verified provider prepared without any project source.
@@ -87,12 +88,10 @@ impl PackageManifest {
             || self
                 .container_size
                 .is_some_and(|size| size == 0 || size > crate::MAX_CONTAINER_COMPRESSED_BYTES)
-            || self.container_checksum.as_deref().is_some_and(|digest| {
-                digest.len() != 128
-                    || !digest
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
+            || self
+                .container_checksum
+                .as_deref()
+                .is_some_and(|digest| !lowercase_hex(digest, 128))
         {
             return Err(PqtyError::usage(
                 "invalid package manifest identity or file count",
@@ -163,33 +162,18 @@ impl PackageManifest {
     }
 
     fn compute_fingerprint(&self) -> Result<String, PqtyError> {
-        struct HashWriter(Sha256);
-        impl Write for HashWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.update(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut writer = HashWriter(Sha256::new());
-        serde_json::to_writer(
-            &mut writer,
-            &(
-                &self.schema,
-                &self.registry,
-                &self.provider,
-                &self.version,
-                &self.container_checksum,
-                &self.container_size,
-                &self.dependencies,
-                &self.font_maps,
-                &self.integrity,
-                &self.files,
-            ),
-        )?;
-        Ok(format!("sha256:{}", hex::encode(writer.0.finalize())))
+        json_fingerprint(&(
+            &self.schema,
+            &self.registry,
+            &self.provider,
+            &self.version,
+            &self.container_checksum,
+            &self.container_size,
+            &self.dependencies,
+            &self.font_maps,
+            &self.integrity,
+            &self.files,
+        ))
     }
 }
 
@@ -278,8 +262,7 @@ pub fn prepare_package(
     };
     manifest.fingerprint = manifest.compute_fingerprint()?;
     manifest.validate_against(index)?;
-    fs::create_dir_all(usable_parent(&cached)).map_err(PqtyError::io(&cached))?;
-    atomic_write(&cached, &serde_json::to_vec(&manifest)?)?;
+    write_creating_parent(&cached, &serde_json::to_vec(&manifest)?)?;
     Ok(manifest)
 }
 

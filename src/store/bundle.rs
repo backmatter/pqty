@@ -2,8 +2,9 @@
 use super::install::stored_file_digest;
 use super::object::{
     StoredPackageManifest, load_store_manifest, matches_file_index, matches_package_digest,
-    package_digest, store_reader, write_store_manifest,
+    package_digest, store_object_path, store_reader, write_store_manifest,
 };
+use super::stream::digest_file;
 use crate::{
     LockFile, MAX_ARCHIVE_ENTRY_BYTES, PqtyError, publish_file, temporary_directory,
     temporary_file, validate_materialized_lock,
@@ -43,9 +44,6 @@ fn append<W: Write, R: Read>(
     archive
         .append_data(&mut header, path, reader)
         .map_err(|e| PqtyError::usage(format!("Could not write package bundle: {e}")))
-}
-fn digest_file(path: &Path) -> Result<String, PqtyError> {
-    Ok(super::stream::digest_file(path, MAX_ARCHIVE_ENTRY_BYTES)?.0)
 }
 
 fn validate(bundle: &Bundle) -> Result<BTreeSet<String>, PqtyError> {
@@ -121,17 +119,15 @@ pub fn export_bundle(lock: &LockFile, store: &Path, output: &Path) -> Result<(),
     )?;
     let mut total = bytes.len() as u64;
     for digest in objects {
-        let path = store.join(&digest[..2]).join(&digest);
-        if digest_file(&path)? != digest {
+        let path = store_object_path(store, &digest);
+        if digest_file(&path)?.0 != digest {
             return Err(PqtyError::usage(
                 "Cannot export a corrupt package store object",
             ));
         }
         let file = File::open(&path).map_err(PqtyError::io(&path))?;
         let size = file.metadata().map_err(PqtyError::io(&path))?.len();
-        total = total
-            .checked_add(size)
-            .ok_or_else(|| PqtyError::usage("Package bundle is too large"))?;
+        total += size;
         if total > MAX_TOTAL {
             return Err(PqtyError::usage("Package bundle exceeds its size limit"));
         }
@@ -190,9 +186,7 @@ pub fn import_bundle(input: &Path, store: &Path) -> Result<LockFile, PqtyError> 
         {
             return Err(PqtyError::usage("Invalid package bundle object entry"));
         }
-        total = total
-            .checked_add(entry.size())
-            .ok_or_else(|| PqtyError::usage("Package bundle is too large"))?;
+        total += entry.size();
         if total > MAX_TOTAL {
             return Err(PqtyError::usage("Package bundle exceeds its size limit"));
         }
@@ -203,7 +197,7 @@ pub fn import_bundle(input: &Path, store: &Path) -> Result<LockFile, PqtyError> 
             .open(&target)
             .map_err(PqtyError::io(&target))?;
         std::io::copy(&mut entry, &mut file).map_err(PqtyError::io(&target))?;
-        if digest_file(&target)? != digest {
+        if digest_file(&target)?.0 != digest {
             return Err(PqtyError::usage("Package bundle content checksum mismatch"));
         }
     }
