@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::{
-    DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, progress, publish_verifiable_file,
-    temporary_file, validate_provider_identifier,
+    DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, lowercase_hex, progress,
+    publish_verifiable_file, temporary_file, validate_provider_identifier,
 };
 
 pub(super) struct ContainerRequest<'a> {
@@ -32,68 +32,47 @@ pub(super) fn fetch_container_runfiles(
     request: &ContainerRequest<'_>,
     visitor: &mut super::FileVisitor<'_>,
 ) -> Result<(), PqtyError> {
-    let base_url = request.base_url;
-    let cache_dir = request.cache_dir;
-    let provider = request.provider;
-    let expected_sha512 = request.expected_sha512;
-    let expected_size = request.expected_size;
-    let offline = request.offline;
-    let allow_insecure = request.allow_insecure;
-    let runfiles = request.runfiles;
+    let &ContainerRequest {
+        base_url,
+        cache_dir,
+        provider,
+        expected_sha512,
+        expected_size,
+        offline,
+        allow_insecure,
+        runfiles,
+    } = request;
     validate_provider_identifier(provider, "container provider")?;
     validate_remote_url(base_url, allow_insecure)?;
-    if expected_sha512.is_none() {
+    let (Some(checksum), Some(size)) = (expected_sha512, expected_size) else {
         return Err(PqtyError::Usage(format!(
             "remote container {provider} has no locked SHA-512 checksum and size"
         )));
-    }
-    if expected_sha512.is_some() != expected_size.is_some() {
-        return Err(PqtyError::Usage(format!(
-            "container {provider} must declare checksum and size together"
-        )));
-    }
-    if let Some(checksum) = expected_sha512
-        && (checksum.len() != 128
-            || !checksum
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-    {
+    };
+    if !lowercase_hex(checksum, 128) {
         return Err(PqtyError::Usage(format!(
             "container {provider} has a malformed SHA-512 checksum"
         )));
     }
-    let urls = container_urls(base_url, provider);
-    let url = &urls[0];
-    let cache_key = expected_sha512.map_or_else(
-        || hex::encode(Sha256::digest(url.as_bytes())),
-        ToString::to_string,
-    );
-    let cache_path = container_cache_path(cache_dir, provider, &cache_key);
-
-    let compressed_limit = expected_size.unwrap_or(MAX_CONTAINER_COMPRESSED_BYTES);
-    if compressed_limit > MAX_CONTAINER_COMPRESSED_BYTES {
+    if size > MAX_CONTAINER_COMPRESSED_BYTES {
         return Err(PqtyError::Usage(format!(
-            "container {provider} declares {compressed_limit} bytes; maximum supported size is {MAX_CONTAINER_COMPRESSED_BYTES}"
+            "container {provider} declares {size} bytes; maximum supported size is {MAX_CONTAINER_COMPRESSED_BYTES}"
         )));
     }
-    let checksum = expected_sha512.expect("validated checksum");
-    let size = expected_size.expect("validated size");
+    let urls = container_urls(base_url, provider);
+    let cache_path = container_cache_path(cache_dir, provider, checksum);
     if offline && !cache_path.is_file() {
         return Err(PqtyError::Usage(format!(
             "offline mode requires cached container content for provider {provider}"
         )));
     }
     let compressed = open_cached_container(&cache_path, provider, checksum, size, offline, || {
-        fs::create_dir_all(cache_dir).map_err(|source| PqtyError::Io {
-            path: cache_dir.to_owned(),
-            source,
-        })?;
+        fs::create_dir_all(cache_dir).map_err(PqtyError::io(cache_dir))?;
         fetch_container_from_candidates(
             &urls,
             provider,
             checksum,
             size,
-            compressed_limit,
             allow_insecure,
             &cache_path,
         )
@@ -121,11 +100,7 @@ pub(super) fn open_cached_container(
 ) -> Result<fs::File, PqtyError> {
     // Verify the open handle before decompression, including cached containers.
     let open = || {
-        let io_error = |source| PqtyError::Io {
-            path: cache_path.to_owned(),
-            source,
-        };
-        let mut file = fs::File::open(cache_path).map_err(io_error)?;
+        let mut file = fs::File::open(cache_path).map_err(PqtyError::io(cache_path))?;
         copy_container(
             &mut file,
             &mut std::io::sink(),
@@ -134,7 +109,8 @@ pub(super) fn open_cached_container(
             size,
             false,
         )?;
-        file.seek(SeekFrom::Start(0)).map_err(io_error)?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(PqtyError::io(cache_path))?;
         Ok(file)
     };
     if cache_path.is_file() {
@@ -147,13 +123,11 @@ pub(super) fn open_cached_container(
     open()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fetch_container_from_candidates(
     urls: &[String],
     provider: &str,
     expected_sha512: &str,
     expected_size: u64,
-    compressed_limit: u64,
     allow_insecure: bool,
     cache_path: &Path,
 ) -> Result<(), PqtyError> {
@@ -177,7 +151,6 @@ fn fetch_container_from_candidates(
                 provider,
                 expected_sha512,
                 expected_size,
-                compressed_limit,
                 allow_insecure,
                 cache_path,
             ) {
@@ -212,13 +185,11 @@ pub(super) fn container_urls(base_url: &str, provider: &str) -> Vec<String> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn fetch_verified_container(
     url: &str,
     provider: &str,
     expected_sha512: &str,
     expected_size: u64,
-    compressed_limit: u64,
     allow_insecure: bool,
     cache_path: &Path,
 ) -> Result<(), FetchFailure> {
@@ -234,10 +205,10 @@ pub(super) fn fetch_verified_container(
     };
     if response_header(&response, &ureq::http::header::CONTENT_LENGTH)
         .and_then(|length| length.parse::<u64>().ok())
-        .is_some_and(|length| length > compressed_limit)
+        .is_some_and(|length| length > expected_size)
     {
         return Err(PqtyError::Usage(format!(
-            "the host offers a larger file for {provider} than the recorded {compressed_limit} bytes"
+            "the host offers a larger file for {provider} than the recorded {expected_size} bytes"
         ))
         .into());
     }
@@ -339,10 +310,10 @@ pub(super) fn copy_container(
     Ok(())
 }
 
-pub(super) fn container_cache_path(cache_dir: &Path, provider: &str, cache_key: &str) -> PathBuf {
+pub(super) fn container_cache_path(cache_dir: &Path, provider: &str, checksum: &str) -> PathBuf {
     cache_dir.join(format!(
         "{provider}.{}.tar.xz",
-        &cache_key[..cache_key.len().min(16)]
+        &checksum[..checksum.len().min(16)]
     ))
 }
 
@@ -409,14 +380,10 @@ mod tests {
         });
         (format!("http://{address}/container.tar.xz"), task)
     }
-    fn serve_sequence(
-        responses: Vec<Vec<u8>>,
-        cache: PathBuf,
-    ) -> (String, thread::JoinHandle<usize>) {
+    fn serve_sequence(responses: Vec<Vec<u8>>, cache: PathBuf) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let task = thread::spawn(move || {
-            let count = responses.len();
             for response in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket
@@ -430,9 +397,6 @@ mod tests {
                 assert_eq!(fs::read_dir(cache.parent().unwrap()).unwrap().count(), 1);
                 socket.write_all(&response).unwrap();
             }
-            // Leave the listener alive until all expected responses have been
-            // consumed; an accidental extra attempt cannot be counted as success.
-            count
         });
         (format!("http://{address}/container.tar.xz"), task)
     }
@@ -458,12 +422,11 @@ mod tests {
             "fixture",
             &hex::encode(Sha512::digest(bytes)),
             bytes.len() as u64,
-            bytes.len() as u64,
             true,
             &output,
         )
         .unwrap();
-        assert_eq!(task.join().unwrap(), 3);
+        task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
@@ -479,18 +442,11 @@ mod tests {
             b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 .to_vec();
         let (url, task) = serve_sequence(vec![response; 3], output.clone());
-        let error = fetch_container_from_candidates(
-            &[url],
-            "fixture",
-            &"00".repeat(64),
-            10,
-            10,
-            true,
-            &output,
-        )
-        .unwrap_err();
+        let error =
+            fetch_container_from_candidates(&[url], "fixture", &"00".repeat(64), 10, true, &output)
+                .unwrap_err();
         assert!(error.to_string().contains("after 3 attempt(s)"));
-        assert_eq!(task.join().unwrap(), 3);
+        task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"previous verified cache");
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
@@ -510,10 +466,10 @@ mod tests {
             fs::write(&output, b"previous verified cache").unwrap();
             let (url, task) = serve_sequence(vec![response], output.clone());
             let failure = fetch_container_from_candidates(
-                &[url], "fixture", &hex::encode(Sha512::digest(b"yes")), 3, 3, true, &output,
+                &[url], "fixture", &hex::encode(Sha512::digest(b"yes")), 3, true, &output,
             ).unwrap_err();
             assert!(!failure.to_string().contains("container fetch failed"), "{failure}");
-            assert_eq!(task.join().unwrap(), 1);
+            task.join().unwrap();
             assert_eq!(fs::read(&output).unwrap(), b"previous verified cache");
             assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
             fs::remove_dir_all(root).unwrap();
@@ -529,13 +485,13 @@ mod tests {
         let checksum = hex::encode(Sha512::digest(bytes));
         let size = bytes.len() as u64;
         let (url, task) = serve(bytes.to_vec());
-        fetch_verified_container(&url, "fixture", &checksum, size, size, true, &output).unwrap();
+        fetch_verified_container(&url, "fixture", &checksum, size, true, &output).unwrap();
         task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
         let broken = vec![b'x'; bytes.len()];
         let (url, task) = serve(broken);
         assert!(
-            fetch_verified_container(&url, "fixture", &checksum, size, size, true, &output)
+            fetch_verified_container(&url, "fixture", &checksum, size, true, &output)
                 .unwrap_err()
                 .to_string()
                 .contains("checksum mismatch")

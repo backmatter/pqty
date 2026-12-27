@@ -88,8 +88,7 @@ fn visit_members(
         ArtifactFormat::File => {
             let mut file = file;
             for placement in wanted.into_values().flatten() {
-                file.seek(SeekFrom::Start(0))
-                    .map_err(|source| io_error(path, source))?;
+                file.seek(SeekFrom::Start(0)).map_err(PqtyError::io(path))?;
                 visitor(&placement, &mut file)?;
             }
             return Ok(());
@@ -159,8 +158,8 @@ fn visit_tar(
     visitor: &mut FileVisitor<'_>,
 ) -> Result<(), PqtyError> {
     let mut archive = tar::Archive::new(reader);
-    for entry in archive.entries().map_err(|source| io_error(path, source))? {
-        let mut entry = entry.map_err(|source| io_error(path, source))?;
+    for entry in archive.entries().map_err(PqtyError::io(path))? {
+        let mut entry = entry.map_err(PqtyError::io(path))?;
         let name = entry
             .path()
             .ok()
@@ -200,8 +199,7 @@ fn open_verified(
         artifact.size,
         access.offline,
         || {
-            fs::create_dir_all(access.cache_dir)
-                .map_err(|source| io_error(access.cache_dir, source))?;
+            fs::create_dir_all(access.cache_dir).map_err(PqtyError::io(access.cache_dir))?;
             fetch(provider, artifact, access, &path)
         },
     )?;
@@ -267,7 +265,6 @@ fn fetch(
                 provider,
                 &artifact.checksum,
                 artifact.size,
-                artifact.size,
                 access.allow_insecure,
                 cache_path,
             ) {
@@ -313,7 +310,7 @@ fn copy_local(
     source: &Path,
     cache_path: &Path,
 ) -> Result<(), PqtyError> {
-    let mut reader = fs::File::open(source).map_err(|error| io_error(source, error))?;
+    let mut reader = fs::File::open(source).map_err(PqtyError::io(source))?;
     let mut file = temporary_file(cache_path, "download")?;
     copy_container(
         &mut reader,
@@ -371,13 +368,6 @@ fn too_large(provider: &str, path: &Path) -> PqtyError {
         "artifact of {provider} exceeds its expanded size limit: {}",
         path.display()
     ))
-}
-
-fn io_error(path: &Path, source: std::io::Error) -> PqtyError {
-    PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 /// One file read from a release's artifacts while publishing it.
@@ -471,7 +461,7 @@ impl ArtifactCache {
         let suffix = &checksum[checksum.find(':').map_or(0, |at| at + 1)..];
         let suffix = format!(".{}.", &suffix[..suffix.len().min(16)]);
         let source = fs::read_dir(&self.directory)
-            .map_err(|source| io_error(&self.directory, source))?
+            .map_err(PqtyError::io(&self.directory))?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
             .find(|path| {
@@ -535,7 +525,7 @@ mod tests {
                     let mut text = String::new();
                     reader
                         .read_to_string(&mut text)
-                        .map_err(|source| io_error(Path::new(path), source))?;
+                        .map_err(PqtyError::io(Path::new(path)))?;
                     found.push((path.to_string(), text));
                     Ok(())
                 },
