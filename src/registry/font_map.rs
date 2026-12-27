@@ -68,7 +68,7 @@ impl FontMapManifest {
     /// Returns an error for changed snapshots, missing files, or altered metadata.
     pub fn validate(&self, lock: &LockFile, index: &TlpdbIndex) -> Result<(), PqtyError> {
         if self != &index.font_map_manifest(lock)? {
-            return Err(invalid(
+            return Err(PqtyError::usage(
                 "font-map manifest differs from its locked registry",
             ));
         }
@@ -88,7 +88,7 @@ impl TlpdbIndex {
         validate_materialized_lock(lock)?;
         let registry = self.registry();
         if !lock.registries.contains(&registry) {
-            return Err(invalid(
+            return Err(PqtyError::usage(
                 "font maps require the lock's exact registry snapshot",
             ));
         }
@@ -102,7 +102,7 @@ impl TlpdbIndex {
         for provider in &lock.closure {
             let package = self
                 .package(&provider.provider)
-                .ok_or_else(|| invalid("font-map provider is absent from registry"))?;
+                .ok_or_else(|| PqtyError::usage("font-map provider is absent from registry"))?;
             let declarations = package
                 .font_map_declarations
                 .iter()
@@ -123,16 +123,16 @@ impl TlpdbIndex {
                         .collect::<BTreeSet<_>>();
                     let mut candidates = candidates.into_iter();
                     let (owner, path) = candidates.next().ok_or_else(|| {
-                        invalid(format!("font map is missing: {}", declaration.name))
+                        PqtyError::usage(format!("font map is missing: {}", declaration.name))
                     })?;
                     if candidates.next().is_some() {
-                        return Err(invalid(format!(
+                        return Err(PqtyError::usage(format!(
                             "font map has ambiguous ownership: {}",
                             declaration.name
                         )));
                     }
                     if locked_files.get(path.as_str()).copied() != Some(owner) {
-                        return Err(invalid(format!(
+                        return Err(PqtyError::usage(format!(
                             "font map is outside the exact lock: {path}"
                         )));
                     }
@@ -141,7 +141,7 @@ impl TlpdbIndex {
                     None
                 };
                 if maps.len() >= MAX_CLOSURE_RUNFILES {
-                    return Err(invalid(
+                    return Err(PqtyError::usage(
                         "font-map manifest exceeds the declaration count limit",
                     ));
                 }
@@ -172,7 +172,7 @@ pub(super) fn parse_font_map(action: &str) -> Result<Option<FontMapDeclaration>,
     };
     let name = fields
         .next()
-        .ok_or_else(|| invalid("font-map action has no filename"))?;
+        .ok_or_else(|| PqtyError::usage("font-map action has no filename"))?;
     validate_tds_path(name, "font map")?;
     if fields.next().is_some()
         || name.contains('/')
@@ -180,7 +180,7 @@ pub(super) fn parse_font_map(action: &str) -> Result<Option<FontMapDeclaration>,
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("map"))
     {
-        return Err(invalid(
+        return Err(PqtyError::usage(
             "font-map action must name a .map basename or template",
         ));
     }
@@ -189,13 +189,13 @@ pub(super) fn parse_font_map(action: &str) -> Result<Option<FontMapDeclaration>,
     while let Some((_, tail)) = rest.split_once('@') {
         let (parameter, tail) = tail
             .split_once('@')
-            .ok_or_else(|| invalid("unclosed font-map template parameter"))?;
+            .ok_or_else(|| PqtyError::usage("unclosed font-map template parameter"))?;
         if parameter.is_empty()
             || !parameter
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_')
         {
-            return Err(invalid("invalid font-map template parameter"));
+            return Err(PqtyError::usage("invalid font-map template parameter"));
         }
         parameters.insert(parameter.to_owned());
         rest = tail;
@@ -205,8 +205,4 @@ pub(super) fn parse_font_map(action: &str) -> Result<Option<FontMapDeclaration>,
         name: name.into(),
         parameters: parameters.into_iter().collect(),
     }))
-}
-
-fn invalid(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }

@@ -45,7 +45,7 @@ impl PublicKey {
             .filter(|bytes| bytes.len() == 32)
             .map(Self)
             .ok_or_else(|| {
-                invalid(format!(
+                PqtyError::usage(format!(
                     "invalid registry key {text}; expected ed25519:<64 hex digits>"
                 ))
             })
@@ -70,7 +70,7 @@ impl SigningKey {
     /// A new key and the text that stores it.
     pub(crate) fn generate() -> Result<(Self, String), PqtyError> {
         let seed = ring::rand::generate::<[u8; 32]>(&ring::rand::SystemRandom::new())
-            .map_err(|_| invalid("the system has no secure random numbers"))?
+            .map_err(|_| PqtyError::usage("the system has no secure random numbers"))?
             .expose();
         let text = hex::encode(seed);
         Ok((Self::parse(&text)?, text))
@@ -82,7 +82,7 @@ impl SigningKey {
             .ok()
             .and_then(|seed| Ed25519KeyPair::from_seed_unchecked(&seed).ok())
             .map(Self)
-            .ok_or_else(|| invalid("the registry signing key is malformed"))
+            .ok_or_else(|| PqtyError::usage("the registry signing key is malformed"))
     }
 
     pub(crate) fn public(&self) -> PublicKey {
@@ -157,15 +157,16 @@ pub(crate) fn read_signed_root(
     keys: &[PublicKey],
     location: &str,
 ) -> Result<RegistryRoot, PqtyError> {
-    let header: Header = serde_json::from_slice(bytes)
-        .map_err(|_| invalid(format!("{location} did not answer with a registry index")))?;
+    let header: Header = serde_json::from_slice(bytes).map_err(|_| {
+        PqtyError::usage(format!("{location} did not answer with a registry index"))
+    })?;
     if header.schema == REGISTRY_ROOT_SCHEMA {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "the registry index of {location} is not signed; refusing to use it"
         )));
     }
     if header.schema != REGISTRY_SIGNED_SCHEMA {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "unsupported registry document {}; update pqty",
             header.schema
         )));
@@ -185,14 +186,14 @@ pub(crate) fn read_signed_root(
             })
     });
     if !genuine {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "the registry index of {location} has no valid signature from a trusted key; refusing to use it (another registry needs --registry-key)"
         )));
     }
     let root: RegistryRoot = serde_json::from_str(&document.signed)?;
     root.validate()?;
     if root.signed_at.is_none() || root.expires_at.is_none() {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "the registry index of {location} does not say how long it is valid"
         )));
     }
@@ -206,7 +207,7 @@ pub(crate) fn check_current(
     now: u64,
 ) -> Result<(), PqtyError> {
     if root.expires_at.is_some_and(|expires| expires <= now) {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "the registry index of {location} is outdated: it expired {} day(s) ago. Refusing to choose packages from it; locked projects still install. Check this computer's clock, or work from the cache with --offline",
             (now - root.expires_at.unwrap_or(now)).div_ceil(24 * 60 * 60)
         )));
@@ -215,7 +216,7 @@ pub(crate) fn check_current(
         .signed_at
         .is_some_and(|signed| signed > now + CLOCK_TOLERANCE_SECONDS)
     {
-        return Err(invalid(format!(
+        return Err(PqtyError::usage(format!(
             "the registry index of {location} was signed in the future; check this computer's clock"
         )));
     }
@@ -227,10 +228,6 @@ pub(crate) fn unix_time() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-fn invalid(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }
 
 #[cfg(test)]
