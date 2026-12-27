@@ -208,15 +208,9 @@ pub(super) fn materialize_provider(
 /// Not synced, because reuse checks a record against its manifest and objects.
 fn write_materialization_record(record: &Path, provider_hex: &str) -> Result<(), PqtyError> {
     let parent = record.parent().expect("record has a parent");
-    fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     let mut file = temporary_file(record, "record")?;
-    writeln!(file, "{provider_hex}").map_err(|source| PqtyError::Io {
-        path: file.path().to_owned(),
-        source,
-    })?;
+    writeln!(file, "{provider_hex}").map_err(PqtyError::io(file.path()))?;
     crate::publish_verifiable_file(file, record)
 }
 
@@ -440,17 +434,11 @@ pub(super) fn write_store_manifest(
     let parent = path
         .parent()
         .ok_or_else(|| PqtyError::Usage("store manifest has no parent directory".to_string()))?;
-    fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     let mut bytes = serde_json::to_vec(manifest)?;
     bytes.push(b'\n');
     let mut file = temporary_file(&path, "manifest")?;
-    file.write_all(&bytes).map_err(|source| PqtyError::Io {
-        path: file.path().to_owned(),
-        source,
-    })?;
+    file.write_all(&bytes).map_err(PqtyError::io(file.path()))?;
     if publish_if_absent(file, &path)? {
         make_read_only(&path)
     } else {
@@ -479,33 +467,23 @@ fn publish_if_absent(temp: tempfile::NamedTempFile, destination: &Path) -> Resul
         Ok(()) => true,
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => false,
         Err(source) => {
-            return Err(PqtyError::Io {
-                path: destination.to_owned(),
-                source,
-            });
+            return Err(PqtyError::io(destination)(source));
         }
     };
     let path = temp.path().to_owned();
     // Remove the temporary link before making the destination read-only;
     // Windows otherwise also makes the temporary link difficult to delete.
-    temp.close()
-        .map_err(|source| PqtyError::Io { path, source })?;
+    temp.close().map_err(PqtyError::io(&path))?;
     Ok(created)
 }
 
 fn make_read_only(path: &Path) -> Result<(), PqtyError> {
     let mut permissions = fs::metadata(path)
-        .map_err(|source| PqtyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?
+        .map_err(PqtyError::io(path))?
         .permissions();
     if !permissions.readonly() {
         permissions.set_readonly(true);
-        fs::set_permissions(path, permissions).map_err(|source| PqtyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        fs::set_permissions(path, permissions).map_err(PqtyError::io(path))?;
     }
     Ok(())
 }
@@ -607,10 +585,7 @@ pub(super) fn store_reader(
     reader: &mut dyn std::io::Read,
     expected: Option<&str>,
 ) -> Result<StoredObject, PqtyError> {
-    fs::create_dir_all(store_dir).map_err(|source| PqtyError::Io {
-        path: store_dir.to_owned(),
-        source,
-    })?;
+    fs::create_dir_all(store_dir).map_err(PqtyError::io(store_dir))?;
     let mut file = temporary_file(&store_dir.join("incoming"), "object")?;
     let (digest, size) = super::stream::copy_hashed(
         reader,
@@ -640,10 +615,7 @@ pub(super) fn store_reader(
         );
     }
     let parent = path.parent().expect("object path has parent");
-    fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-        path: parent.to_owned(),
-        source,
-    })?;
+    fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     let created = publish_if_absent(file, &path)?;
     if !created && super::stream::digest_file(&path, crate::MAX_ARCHIVE_ENTRY_BYTES)?.0 != digest {
         return Err(PqtyError::Usage(format!(
@@ -680,18 +652,12 @@ pub(super) fn quarantine_store_entry(
     label: &str,
 ) -> Result<PathBuf, PqtyError> {
     let quarantine = store_dir.join("quarantine");
-    fs::create_dir_all(&quarantine).map_err(|source| PqtyError::Io {
-        path: quarantine.clone(),
-        source,
-    })?;
+    fs::create_dir_all(&quarantine).map_err(PqtyError::io(&quarantine))?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| PqtyError::Usage("store entry has no portable filename".to_string()))?;
     let destination = unique_sibling(&quarantine.join(name), label)?;
-    fs::rename(path, &destination).map_err(|source| PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    fs::rename(path, &destination).map_err(PqtyError::io(path))?;
     Ok(destination)
 }

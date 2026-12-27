@@ -83,7 +83,7 @@ pub fn mirror_packages(
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(source) => return Err(PqtyError::Io { path, source }),
+                Err(source) => return Err(PqtyError::io(&path)(source)),
             }
             let mut pending = temporary_file(&path, "mirror-object")?;
             if copy_object(store, &file.digest, &mut pending, false)? != file.size {
@@ -104,16 +104,10 @@ pub fn mirror_packages(
 }
 
 fn mkdir(path: &Path) -> Result<(), PqtyError> {
-    fs::create_dir_all(path).map_err(|source| PqtyError::Io {
-        path: path.into(),
-        source,
-    })
+    fs::create_dir_all(path).map_err(PqtyError::io(path))
 }
 fn canonical(path: &Path) -> Result<std::path::PathBuf, PqtyError> {
-    fs::canonicalize(path).map_err(|source| PqtyError::Io {
-        path: path.into(),
-        source,
-    })
+    fs::canonicalize(path).map_err(PqtyError::io(path))
 }
 
 #[cfg(test)]

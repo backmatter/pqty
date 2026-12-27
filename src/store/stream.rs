@@ -55,10 +55,7 @@ pub(super) fn copy_observed(
             description.display()
         )));
     }
-    result.map_err(|source| PqtyError::Io {
-        path: description.to_owned(),
-        source,
-    })
+    result.map_err(PqtyError::io(description))
 }
 
 pub(super) fn copy_hashed(
@@ -75,10 +72,7 @@ pub(super) fn copy_hashed(
 }
 
 pub(super) fn digest_file(path: &Path, limit: u64) -> Result<(String, u64), PqtyError> {
-    let mut file = std::fs::File::open(path).map_err(|source| PqtyError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
+    let mut file = std::fs::File::open(path).map_err(PqtyError::io(path))?;
     copy_hashed(&mut file, &mut std::io::sink(), limit, path)
 }
 

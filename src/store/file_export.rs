@@ -84,14 +84,8 @@ pub fn export_file(
     output: &Path,
 ) -> Result<ManifestFile, PqtyError> {
     let parent = usable_parent(output);
-    let resolved_parent = fs::canonicalize(parent).map_err(|source| PqtyError::Io {
-        path: parent.into(),
-        source,
-    })?;
-    let resolved_store = fs::canonicalize(store).map_err(|source| PqtyError::Io {
-        path: store.into(),
-        source,
-    })?;
+    let resolved_parent = fs::canonicalize(parent).map_err(PqtyError::io(parent))?;
+    let resolved_store = fs::canonicalize(store).map_err(PqtyError::io(store))?;
     if resolved_parent.starts_with(&resolved_store) {
         return Err(PqtyError::Usage(
             "file export output must be outside the package store".into(),
@@ -115,28 +109,15 @@ pub(super) fn copy_object(
     let digest = stored_file_digest(expected_digest)?;
     let path = store.join(&digest[..2]).join(digest);
     if !fs::symlink_metadata(&path)
-        .map_err(|source| PqtyError::Io {
-            path: path.clone(),
-            source,
-        })?
+        .map_err(PqtyError::io(&path))?
         .is_file()
     {
         return Err(PqtyError::Usage(
             "package store object is not a regular file".into(),
         ));
     }
-    let mut file = File::open(&path).map_err(|source| PqtyError::Io {
-        path: path.clone(),
-        source,
-    })?;
-    if !file
-        .metadata()
-        .map_err(|source| PqtyError::Io {
-            path: path.clone(),
-            source,
-        })?
-        .is_file()
-    {
+    let mut file = File::open(&path).map_err(PqtyError::io(&path))?;
+    if !file.metadata().map_err(PqtyError::io(&path))?.is_file() {
         return Err(PqtyError::Usage(
             "package store object is not a regular file".into(),
         ));
@@ -154,10 +135,7 @@ pub(super) fn copy_object(
             ));
         }
         file.seek(SeekFrom::Start(0))
-            .map_err(|source| PqtyError::Io {
-                path: path.clone(),
-                source,
-            })?;
+            .map_err(PqtyError::io(&path))?;
         Some((actual, size))
     } else {
         None
