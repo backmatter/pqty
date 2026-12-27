@@ -116,6 +116,26 @@ fn finds_nested_command_in_unknown_arg() {
 }
 
 #[test]
+fn finds_commands_in_the_branches_of_a_file_check() {
+    let text = "\\IfFileExists{upquote.sty}{%\n  \\usepackage{upquote}}{\\usepackage{textcomp}}\n\
+\\InputIfFileExists{local.cfg}{}{\\input{default.cfg}}";
+    let commands = scan_commands(text);
+    assert_eq!(
+        commands
+            .iter()
+            .map(|(line, command)| (*line, command.required.join(" ")))
+            .collect::<Vec<_>>(),
+        [
+            (1, "upquote.sty".to_string()),
+            (2, "upquote".to_string()),
+            (2, "textcomp".to_string()),
+            (3, "local.cfg".to_string()),
+            (3, "default.cfg".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn argument_scan_stops_at_blank_line() {
     // A blank line between command and brace means no argument is taken.
     let commands = scan_commands("\\usepackage\n\n{toolate}");

@@ -195,18 +195,11 @@ fn parse_args(text: &str, start: usize, name: &str) -> (Vec<String>, Vec<String>
         }
     }
     let mut required = Vec::new();
-    let arity = if matches!(name, "IfFileExists" | "InputIfFileExists") {
-        3
-    } else {
-        1
-    };
-    while required.len() < arity && text[cursor..].starts_with('{') {
-        if let Some((value, next)) = read_group(text, cursor, '{', '}') {
-            required.push(value);
-            cursor = skip_gaps(text, next);
-        } else {
-            break;
-        }
+    if text[cursor..].starts_with('{')
+        && let Some((value, next)) = read_group(text, cursor, '{', '}')
+    {
+        required.push(value);
+        cursor = skip_gaps(text, next);
     }
     if required.is_empty()
         && (name == "input" || name == "include")
