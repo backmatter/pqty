@@ -5,6 +5,67 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.12](https://github.com/backmatter/pqty/compare/v0.1.11...v0.1.12) - 2026-12-27
+
+### Fixed
+
+- *(cli)* do not show a class as a \usepackage in why
+- *(cli)* find older files with capitals in their name
+- *(cli)* refuse a sign inside a registry date
+- *(lock)* keep the line of a missing bibliography style
+- *(install)* count TeX Live containers in the plan of a mixed lock
+- *(registry)* ignore files outside TEXMF when naming a language or map
+- *(discovery)* find files whose name contains a dot
+- *(discovery)* end a bare \input at a blank line
+- *(discovery)* do not take a distant group as the argument of \begin
+- *(discovery)* scan the branches of \IfFileExists
+- *(cli)* refuse two TeX Live databases in one command
+- *(cli)* let --tlpdb replace the registry of pqty.toml
+- *(fetch)* ignore a leftover cache record when the metadata is gone
+- *(package)* rebuild a prepared record that no longer validates
+- *(install)* keep a healthy store manifest when the lock is wrong
+
+### Other
+
+- *(lock)* look up a request in the shared list
+- *(store)* match runtime files with the resolver's rule
+- *(store)* follow dependencies with the resolver's loop
+- *(store)* publish objects through the function that hydration uses
+- share one loopback server and one tar.xz fixture
+- use tempfile for every temporary folder
+- share the steps that many tests repeat
+- make tests fail for the fault they describe
+- *(source)* scan a root file one way with or without input roots
+- *(artifact)* validate locks, traces and paths once
+- describe the lock and environment types as they are
+- apply the lint rules to xtask and drop repeated defaults
+- *(xtask)* check runtime convergence once and share helpers
+- *(browser)* corrupt a cached file without changing its size
+- *(cli)* build a registry request once
+- *(cli)* give each command handler its own arguments
+- *(store)* remove the count of missing runfiles
+- *(store)* build the request for a locked TeX Live registry once
+- *(store)* drop HTTP checks that cannot trigger
+- *(store)* require a container's checksum and size once
+- *(store)* bound decompression with one writer
+- *(registry)* use the shared error and digest helpers
+- *(registry)* resolve the files of a language in one place
+- *(registry)* index and match files in one place
+- *(registry)* state the closure rules once
+- *(registry)* pin the order of requests and dependents in a lock
+- *(store)* recover missing and corrupt providers with one call
+- *(store)* reuse the store's small helpers
+- *(store)* drop the branch for providers that are already locked
+- *(store)* plan container downloads in one place
+- *(store)* export files outside the store with one function
+- *(store)* verify objects through copy_object
+- *(store)* check a package manifest against its lock in one place
+- *(store)* unpack a provider in one place
+- *(store)* build path errors with the shared constructor
+- define the shared helpers once
+- make checks and releases faster ([#31](https://github.com/backmatter/pqty/pull/31))
+- *(fls)* find the deepest classification root directly
+
 ## [0.1.11](https://github.com/backmatter/pqty/compare/v0.1.10...v0.1.11) - 2026-12-25
 
 ### Added
