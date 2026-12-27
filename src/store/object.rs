@@ -1,6 +1,6 @@
 use crate::store::container::container_cache_path;
 use crate::store::http::read_file_bounded;
-use crate::store::{MaterializeReport, PackageByteSource, visit_provider_files};
+use crate::store::{MaterializeReport, PackageByteSource, PackageFile, visit_provider_files};
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,21 +18,11 @@ use crate::{
     temporary_file, unique_sibling,
 };
 
-/// Fetch and verify one provider's runfiles into the content-addressable store.
 pub(super) struct ProviderMaterialization {
     pub(super) integrity: String,
     pub(super) store_key: String,
-    pub(super) files: Vec<PreparedFile>,
+    pub(super) files: Vec<PackageFile>,
     pub(super) expanded_bytes: u64,
-}
-
-// Metadata produced while store_reader verifies the bytes. Keeping it here
-// avoids rereading content just to project another public package artifact.
-pub(super) struct PreparedFile {
-    pub(super) tds_path: String,
-    pub(super) kind: crate::ResourceKind,
-    pub(super) digest: String,
-    pub(super) size: u64,
 }
 
 pub(super) const STORE_PACKAGE_SCHEMA: &str = "pqty.store-package/v1";
@@ -103,6 +93,7 @@ fn fixed_content(
     })
 }
 
+/// Fetch and verify one provider's runfiles into the content-addressable store.
 pub(super) fn materialize_provider(
     index: &impl PackageRegistry,
     provider: &str,
@@ -129,48 +120,16 @@ pub(super) fn materialize_provider(
         report.files += materialized.files.len();
         return Ok(materialized);
     }
-    let missing = report.missing;
-    let mut locked_files = Vec::new();
-    let mut stored_files = Vec::new();
-    let mut expanded_bytes = 0_u64;
-    visit_provider_files(
+    let files = unpack_provider(
         source,
         provider,
         container_checksum,
         container_size,
         artifacts,
         &runfiles,
-        &mut |relative, reader| {
-            let object = store_reader(store_dir, reader, None)?;
-            expanded_bytes += object.size;
-            if expanded_bytes > MAX_CONTAINER_EXPANDED_BYTES {
-                return Err(PqtyError::Usage(format!(
-                    "provider {provider} exceeds the {MAX_CONTAINER_EXPANDED_BYTES}-byte expanded-content limit"
-                )));
-            }
-            if object.created {
-                report.bytes_stored += object.size;
-            }
-            let tds_path = relative
-                .strip_prefix("texmf-dist/")
-                .unwrap_or(relative)
-                .to_owned();
-            locked_files.push(PreparedFile {
-                kind: resource_kind(&tds_path),
-                tds_path: tds_path.clone(),
-                digest: format!("sha256:{}", object.digest),
-                size: object.size,
-            });
-            stored_files.push(StoredFile {
-                tds_path,
-                digest: format!("sha256:{}", object.digest),
-            });
-            report.files += 1;
-            Ok(())
-        },
+        report,
     )?;
-    locked_files.sort_by(|left, right| left.tds_path.cmp(&right.tds_path));
-    stored_files.sort_by(|left, right| left.tds_path.cmp(&right.tds_path));
+    let stored_files = stored_files(&files);
     // Provider integrity covers the sorted path/file-hash manifest.
     let provider_digest = provider_manifest_digest(&stored_files)?;
     let provider_hex = hex::encode(provider_digest);
@@ -192,17 +151,73 @@ pub(super) fn materialize_provider(
         },
     )?;
     report.providers += 1;
-    if let Some(record) = &record
-        && report.missing == missing
-    {
+    report.files += files.len();
+    if let Some(record) = &record {
         write_materialization_record(record, &provider_hex)?;
     }
     Ok(ProviderMaterialization {
         integrity,
         store_key,
-        files: locked_files,
-        expanded_bytes,
+        expanded_bytes: files.iter().map(|file| file.size).sum(),
+        files,
     })
+}
+
+/// Stream a provider's runfiles into the report's store and describe them,
+/// sorted by TDS path. No package manifest is written: the caller first checks
+/// that these are the files it expects.
+pub(super) fn unpack_provider(
+    source: &PackageByteSource,
+    provider: &str,
+    container_checksum: Option<&str>,
+    container_size: Option<u64>,
+    artifacts: &[crate::Artifact],
+    runfiles: &[String],
+    report: &mut MaterializeReport,
+) -> Result<Vec<PackageFile>, PqtyError> {
+    let mut files = Vec::new();
+    let mut expanded_bytes = 0_u64;
+    visit_provider_files(
+        source,
+        provider,
+        container_checksum,
+        container_size,
+        artifacts,
+        runfiles,
+        &mut |relative, reader| {
+            let object = store_reader(&report.store, reader, None)?;
+            expanded_bytes += object.size;
+            if expanded_bytes > MAX_CONTAINER_EXPANDED_BYTES {
+                return Err(PqtyError::Usage(format!(
+                    "provider {provider} exceeds the {MAX_CONTAINER_EXPANDED_BYTES}-byte expanded-content limit"
+                )));
+            }
+            if object.created {
+                report.bytes_stored += object.size;
+            }
+            let tds_path = relative.strip_prefix("texmf-dist/").unwrap_or(relative);
+            files.push(PackageFile {
+                kind: resource_kind(tds_path),
+                tds_path: tds_path.to_owned(),
+                digest: format!("sha256:{}", object.digest),
+                size: object.size,
+            });
+            Ok(())
+        },
+    )?;
+    files.sort_by(|left, right| left.tds_path.cmp(&right.tds_path));
+    Ok(files)
+}
+
+/// The part of the file metadata that provider integrity covers.
+pub(super) fn stored_files(files: &[PackageFile]) -> Vec<StoredFile> {
+    files
+        .iter()
+        .map(|file| StoredFile {
+            tds_path: file.tds_path.clone(),
+            digest: file.digest.clone(),
+        })
+        .collect()
 }
 
 /// Not synced, because reuse checks a record against its manifest and objects.
@@ -267,7 +282,7 @@ fn reuse_materialization(
             return Ok(None);
         }
         expanded_bytes = expanded_bytes.saturating_add(size);
-        files.push(PreparedFile {
+        files.push(PackageFile {
             kind: resource_kind(&file.tds_path),
             tds_path: file.tds_path,
             digest: file.digest,

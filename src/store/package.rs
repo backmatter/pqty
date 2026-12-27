@@ -1,11 +1,10 @@
 //! Project-independent package publication for lazy clients.
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use std::{collections::BTreeSet, fs, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::object::{StoredFile, materialize_provider, provider_manifest_digest};
+use super::object::{materialize_provider, provider_integrity, stored_files};
 use super::{MaterializeReport, PackageByteSource, file_export::copy_object};
 use crate::{
     MAX_ARCHIVE_ENTRY_BYTES, MAX_CONTAINER_EXPANDED_BYTES, MAX_PROVIDER_RUNFILES, ManifestFile,
@@ -101,7 +100,6 @@ impl PackageManifest {
             validate_provider_identifier(dependency, "dependency")?;
         }
         let mut total = 0_u64;
-        let mut stored = Vec::with_capacity(self.files.len());
         let mut previous: Option<&str> = None;
         for file in &self.files {
             validate_tds_path(&file.tds_path, "package file")?;
@@ -115,16 +113,8 @@ impl PackageManifest {
             }
             previous = Some(&file.tds_path);
             total += file.size;
-            stored.push(StoredFile {
-                tds_path: file.tds_path.clone(),
-                digest: file.digest.clone(),
-            });
         }
-        if self.integrity
-            != format!(
-                "sha256-{}",
-                BASE64.encode(provider_manifest_digest(&stored)?)
-            )
+        if self.integrity != provider_integrity(&stored_files(&self.files))?
             || self.fingerprint != self.compute_fingerprint()?
         {
             return Err(PqtyError::usage(
@@ -270,22 +260,7 @@ pub fn prepare_package(
         store,
         &mut report,
     )?;
-    if report.missing > 0 {
-        return Err(PqtyError::usage(
-            "provider is missing registry-declared files",
-        ));
-    }
     let expected = resolved_from(index, provider);
-    let files = materialized
-        .files
-        .into_iter()
-        .map(|file| PackageFile {
-            kind: file.kind,
-            tds_path: file.tds_path,
-            digest: file.digest,
-            size: file.size,
-        })
-        .collect();
     let mut manifest = PackageManifest {
         schema: PACKAGE_SCHEMA.into(),
         fingerprint: String::new(),
@@ -297,7 +272,7 @@ pub fn prepare_package(
         dependencies: expected.dependencies,
         font_maps: expected.font_maps,
         integrity: materialized.integrity,
-        files,
+        files: materialized.files,
     };
     manifest.fingerprint = manifest.compute_fingerprint()?;
     manifest.validate_against(index)?;

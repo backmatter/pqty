@@ -2,7 +2,7 @@ use crate::store::container::container_cache_path;
 use crate::store::object::{
     STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, emit_artifact_download_plan,
     load_store_manifest, package_digest, provider_manifest_digest, quarantine_store_entry,
-    store_manifest_path, store_reader, write_store_manifest,
+    store_manifest_path, stored_files, unpack_provider, write_store_manifest,
 };
 use crate::store::transaction::{FileGuard, Installation};
 use crate::store::{MaterializeReport, default_cache_dir};
@@ -240,34 +240,15 @@ fn recover_locked_provider(
         .iter()
         .map(|file| file.tds_path.clone())
         .collect::<Vec<_>>();
-    let mut files = Vec::new();
-    let mut total = 0_u64;
-    super::visit_provider_files(
+    let files = stored_files(&unpack_provider(
         &source,
         &entry.source.locator,
         entry.source.container_checksum.as_deref(),
         entry.source.container_size,
         &entry.source.artifacts,
         &required,
-        &mut |path, reader| {
-            let object = store_reader(store_dir, reader, None)?;
-            total += object.size;
-            if total > crate::MAX_CONTAINER_EXPANDED_BYTES {
-                return Err(PqtyError::Usage(
-                    "recovered provider exceeds byte limit".into(),
-                ));
-            }
-            if object.created {
-                report.bytes_stored += object.size;
-            }
-            files.push(StoredFile {
-                tds_path: path.strip_prefix("texmf-dist/").unwrap_or(path).to_owned(),
-                digest: format!("sha256:{}", object.digest),
-            });
-            Ok(())
-        },
-    )?;
-    files.sort_by(|left, right| left.tds_path.cmp(&right.tds_path));
+        report,
+    )?);
     let paths = files
         .iter()
         .map(|file| file.tds_path.as_str())
