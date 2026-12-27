@@ -831,31 +831,10 @@ fn request_location<'a>(
             .find(|input| input.kind == InputKind::Font && input.name == name)
             .map(|input| &input.source);
     }
-    scanned
-        .document_class
-        .iter()
-        .chain(&scanned.loaded_classes)
-        .filter(|class| class.resolved_path.is_none() && class.name == name)
-        .map(|class| &class.source)
-        .chain(
-            scanned
-                .packages
-                .iter()
-                .filter(|package| package.resolved_path.is_none() && package.name == name)
-                .map(|package| &package.source),
-        )
-        .chain(
-            scanned
-                .bibliographies
-                .iter()
-                .filter(|record| {
-                    matches!(record.kind, BibliographyKind::BibliographyStyle)
-                        && record.resolved_path.is_none()
-                        && record.name == name
-                })
-                .map(|record| &record.source),
-        )
-        .next()
+    crate::non_local_requests(scanned)
+        .into_iter()
+        .find(|(_, requested, ..)| *requested == name)
+        .map(|(.., source)| source)
 }
 
 pub(super) fn registry_selection_matches(
