@@ -1,8 +1,7 @@
-use crate::store::container::container_cache_path;
 use crate::store::object::{
     STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, emit_artifact_download_plan,
-    load_store_manifest, matches_file_index, matches_package_digest, package_digest,
-    quarantine_store_entry, store_manifest_path, stored_files, unpack_provider,
+    emit_container_download_plan, load_store_manifest, matches_file_index, matches_package_digest,
+    package_digest, quarantine_store_entry, store_manifest_path, stored_files, unpack_provider,
     write_store_manifest,
 };
 use crate::store::transaction::{FileGuard, Installation};
@@ -16,8 +15,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LinkMode, LockFile, PqtyError, ResolvedEnvironment, ResolvedPackage, canonical_or_original,
-    progress, usable_parent, validate_materialized_lock,
+    LinkMode, LockFile, PqtyError, Registry, ResolvedEnvironment, ResolvedPackage,
+    canonical_or_original, usable_parent, validate_materialized_lock,
 };
 
 const MATERIALIZED_MARKER: &str = ".pqty-materialized.json";
@@ -168,63 +167,38 @@ fn emit_locked_download_plan(
         emit_artifact_download_plan(&cache_dir, entries);
         return Ok(());
     }
-    let mut bytes_total = 0_u64;
-    let mut bytes_cached = 0_u64;
-    let mut items_total = 0_usize;
-    let mut items_cached = 0_usize;
+    let mut containers = Vec::new();
     for entry in entries {
-        let registry_id = entry.source.registry.as_deref().ok_or_else(|| {
-            PqtyError::Usage(format!(
-                "provider {} has no source registry",
-                entry.provider
-            ))
-        })?;
-        let registry = lock
-            .registries
-            .iter()
-            .find(|registry| registry.id == registry_id)
-            .ok_or_else(|| {
-                PqtyError::Usage(format!(
-                    "provider {} references unknown registry {}",
-                    entry.provider, registry_id
-                ))
-            })?;
-        if !registry.url.starts_with("http://") && !registry.url.starts_with("https://") {
-            continue;
-        }
-        let checksum = entry.source.container_checksum.as_deref().ok_or_else(|| {
-            PqtyError::Usage(format!(
-                "remote container {} has no locked SHA-512 checksum and size",
-                entry.provider
-            ))
-        })?;
-        let size = entry.source.container_size.ok_or_else(|| {
-            PqtyError::Usage(format!(
-                "remote container {} has no locked SHA-512 checksum and size",
-                entry.provider
-            ))
-        })?;
-        items_total += 1;
-        bytes_total = bytes_total
-            .checked_add(size)
-            .ok_or_else(|| PqtyError::Usage("download plan byte count overflow".to_string()))?;
-        if container_cache_path(&cache_dir, &entry.source.locator, checksum).is_file() {
-            items_cached += 1;
-            bytes_cached = bytes_cached
-                .checked_add(size)
-                .ok_or_else(|| PqtyError::Usage("download plan byte count overflow".to_string()))?;
+        if is_remote(&locked_registry(lock, entry)?.url) {
+            containers.push(*entry);
         }
     }
-    if items_total > 0 {
-        progress::download_plan(
-            progress::DownloadCategory::Packages,
-            items_total,
-            items_cached,
-            Some(bytes_total),
-            Some(bytes_cached),
-        );
-    }
-    Ok(())
+    emit_container_download_plan(&cache_dir, &containers)
+}
+
+fn locked_registry<'a>(
+    lock: &'a LockFile,
+    entry: &ResolvedPackage,
+) -> Result<&'a Registry, PqtyError> {
+    let registry_id = entry.source.registry.as_deref().ok_or_else(|| {
+        PqtyError::Usage(format!(
+            "provider {} has no source registry",
+            entry.provider
+        ))
+    })?;
+    lock.registries
+        .iter()
+        .find(|registry| registry.id == registry_id)
+        .ok_or_else(|| {
+            PqtyError::Usage(format!(
+                "provider {} references unknown registry {}",
+                entry.provider, registry_id
+            ))
+        })
+}
+
+fn is_remote(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 fn recover_locked_provider(
@@ -343,22 +317,7 @@ fn locked_byte_source(
     offline: bool,
     allow_insecure: bool,
 ) -> Result<super::PackageByteSource, PqtyError> {
-    let registry_id = entry.source.registry.as_deref().ok_or_else(|| {
-        PqtyError::Usage(format!(
-            "provider {} has no source registry",
-            entry.provider
-        ))
-    })?;
-    let registry = lock
-        .registries
-        .iter()
-        .find(|registry| registry.id == registry_id)
-        .ok_or_else(|| {
-            PqtyError::Usage(format!(
-                "provider {} references unknown registry {}",
-                entry.provider, registry_id
-            ))
-        })?;
+    let registry = locked_registry(lock, entry)?;
     if registry.kind == crate::RegistryKind::Pqty {
         return Ok(super::PackageByteSource::Artifacts {
             cache_dir: default_cache_dir().join("containers"),
@@ -366,7 +325,7 @@ fn locked_byte_source(
             allow_insecure,
         });
     }
-    if registry.url.starts_with("http://") || registry.url.starts_with("https://") {
+    if is_remote(&registry.url) {
         return Ok(super::PackageByteSource::tlnet_with_transport(
             registry.url.trim_end_matches('/').to_owned(),
             default_cache_dir().join("containers"),
