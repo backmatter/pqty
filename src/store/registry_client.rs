@@ -1,6 +1,5 @@
 //! Read a published pqty registry from an HTTPS host or a local directory.
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
@@ -16,7 +15,7 @@ use crate::registry::{
 use crate::{
     MAX_TLPDB_COMPRESSED_BYTES, MAX_TLPDB_EXPANDED_BYTES, PackageHistory, PackageRequest,
     PqtyError, Registry, RegistryKind, RegistryRoot, RegistrySnapshot, Release, Selection,
-    SnapshotReference, TlpdbIndex, atomic_write, progress, validate_provider_identifier,
+    SnapshotReference, TlpdbIndex, progress, validate_provider_identifier, write_creating_parent,
 };
 
 /// A snapshot, its identity for locks, and the releases a project selected.
@@ -66,7 +65,9 @@ impl RegistryLocation {
             Self::Url(url) => Ok(url.clone()),
             Self::Directory(path) => url::Url::from_file_path(path)
                 .map(|url| url.as_str().trim_end_matches('/').to_string())
-                .map_err(|()| usage(format!("unusable registry path {}", path.display()))),
+                .map_err(|()| {
+                    PqtyError::usage(format!("unusable registry path {}", path.display()))
+                }),
         }
     }
 }
@@ -202,7 +203,7 @@ impl RegistryClient {
                 })
                 .map(|(id, _)| id)
             {
-                return Err(usage(format!(
+                return Err(PqtyError::usage(format!(
                     "registry {} changed the published snapshot {id}; refusing to use it",
                     root.id
                 )));
@@ -288,7 +289,7 @@ impl RegistryClient {
         let root = self.root(snapshot)?;
         let id = snapshot.unwrap_or(&root.latest);
         let reference = root.snapshots.get(id).ok_or_else(|| {
-            usage(format!(
+            PqtyError::usage(format!(
                 "registry {} has no snapshot {id}; the newest is {}",
                 root.id, root.latest
             ))
@@ -315,7 +316,9 @@ impl RegistryClient {
         selections: &[Selection],
     ) -> Result<TlpdbIndex, PqtyError> {
         let (Some(snapshot), Some(digest)) = (&registry.snapshot, &registry.metadata_digest) else {
-            return Err(usage("the lock does not identify a registry snapshot"));
+            return Err(PqtyError::usage(
+                "the lock does not identify a registry snapshot",
+            ));
         };
         let scope = if texlive.is_some() {
             Scope::Community
@@ -366,7 +369,7 @@ impl RegistryClient {
         request: &PackageRequest,
     ) -> Result<Release, PqtyError> {
         let current = snapshot.packages.get(&request.name).ok_or_else(|| {
-            usage(format!(
+            PqtyError::usage(format!(
                 "registry {} has no package {}; try `pqty search`",
                 snapshot.registry, request.name
             ))
@@ -389,7 +392,7 @@ impl RegistryClient {
             );
             known.dedup();
             known.truncate(10);
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "package {} has no version {version}; available: {}",
                 request.name,
                 known.join(", ")
@@ -424,8 +427,9 @@ impl RegistryClient {
         if let Some(release) = cached {
             return Ok(release);
         }
-        let release = find(self.history(name)?)
-            .ok_or_else(|| usage(format!("registry no longer has {name} release {sequence}")))?;
+        let release = find(self.history(name)?).ok_or_else(|| {
+            PqtyError::usage(format!("registry no longer has {name} release {sequence}"))
+        })?;
         if genuine(&release) {
             Ok(release)
         } else {
@@ -441,7 +445,9 @@ impl RegistryClient {
         let history: PackageHistory = if self.offline && self.is_remote() {
             let bytes = self
                 .cached_bytes(&relative, MAX_HISTORY_BYTES)?
-                .ok_or_else(|| usage(format!("offline mode requires cached releases of {name}")))?;
+                .ok_or_else(|| {
+                    PqtyError::usage(format!("offline mode requires cached releases of {name}"))
+                })?;
             serde_json::from_slice(&bytes)?
         } else {
             let bytes = self.fetch(&relative, MAX_HISTORY_BYTES)?;
@@ -451,7 +457,7 @@ impl RegistryClient {
         };
         history.validate()?;
         if history.name != name {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "registry returned the wrong package for {name}"
             )));
         }
@@ -509,12 +515,12 @@ impl RegistryClient {
                 )?;
                 let actual = hex::encode(Sha256::digest(&bytes));
                 if actual != hex {
-                    return Err(usage(format!(
+                    return Err(PqtyError::usage(format!(
                         "registry snapshot {id} checksum mismatch\n  expected: {digest}\n  got:      sha256:{actual}"
                     )));
                 }
                 if self.is_remote() {
-                    write_cache(&cached, &bytes)?;
+                    write_creating_parent(&cached, &bytes)?;
                 }
                 bytes
             }
@@ -522,7 +528,7 @@ impl RegistryClient {
         let document: RegistrySnapshot = serde_json::from_slice(&bytes)?;
         document.validate()?;
         if document.snapshot != id {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "registry returned snapshot {} for {id}",
                 document.snapshot
             )));
@@ -542,7 +548,7 @@ impl RegistryClient {
             RegistryLocation::Url(base) => base,
         };
         if self.offline {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "offline mode requires cached registry metadata: {relative}"
             )));
         }
@@ -565,9 +571,11 @@ impl RegistryClient {
         };
         match outcome {
             HttpGetOutcome::Response(response) => {
-                read_bounded(response.into_body().into_reader().by_ref(), limit, &url)
+                read_bounded(response.into_body().into_reader(), limit, &url)
             }
-            HttpGetOutcome::NotModified => Err(usage(format!("fetch {url}: unexpected HTTP 304"))),
+            HttpGetOutcome::NotModified => Err(PqtyError::usage(format!(
+                "fetch {url}: unexpected HTTP 304"
+            ))),
         }
     }
 
@@ -582,7 +590,7 @@ impl RegistryClient {
 
     fn store(&self, relative: &str, bytes: &[u8]) -> Result<(), PqtyError> {
         if self.is_remote() {
-            write_cache(&self.cache.join(relative), bytes)
+            write_creating_parent(&self.cache.join(relative), bytes)
         } else {
             Ok(())
         }
@@ -593,23 +601,10 @@ fn history_path(name: &str) -> String {
     format!("packages/{name}.json")
 }
 
-fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), PqtyError> {
-    let parent = crate::usable_parent(path);
-    fs::create_dir_all(parent).map_err(|source| PqtyError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
-    atomic_write(path, bytes)
-}
-
 fn changed_release(package: &str, version: &str) -> PqtyError {
-    usage(format!(
+    PqtyError::usage(format!(
         "registry changed the published release {package}@{version}; refusing to use it"
     ))
-}
-
-fn usage(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }
 
 /// Resolve a URL relative to the registry. Only a registry that is itself a
@@ -619,7 +614,9 @@ fn artifact_url(base: &str, url: &str) -> Result<String, PqtyError> {
         return Ok(url.to_string());
     }
     if url.contains(':') || url.starts_with('/') || url.split('/').any(|part| part == "..") {
-        return Err(usage(format!("unsupported artifact location {url}")));
+        return Err(PqtyError::usage(format!(
+            "unsupported artifact location {url}"
+        )));
     }
     Ok(format!("{base}/{url}"))
 }
