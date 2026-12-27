@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::{HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT, HTTP_REQUEST_TIMEOUT, PqtyError};
 
@@ -71,11 +71,6 @@ pub(super) fn validate_remote_url(url: &str, allow_insecure: bool) -> Result<(),
     if parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(PqtyError::Usage(format!(
             "registry URL has an empty host or embedded credentials: {url}"
-        )));
-    }
-    if parsed.fragment().is_some() {
-        return Err(PqtyError::Usage(format!(
-            "registry URL must not contain a fragment: {url}"
         )));
     }
     Ok(())
@@ -217,15 +212,10 @@ pub(super) fn get_with_safe_redirects_classified(
         }
         let response = match request.call() {
             Ok(response) => response,
-            Err(ureq::Error::StatusCode(status))
-                if status == ureq::http::StatusCode::NOT_MODIFIED =>
-            {
-                return Ok(HttpGetOutcome::NotModified);
-            }
-            Err(ureq::Error::StatusCode(status)) => {
+            Err(error @ ureq::Error::StatusCode(status)) => {
                 return Err(FetchFailure {
                     error: PqtyError::Usage(format!("fetch {current}: HTTP status {status}")),
-                    retryable: matches!(status, 408 | 429 | 500 | 502 | 503 | 504),
+                    retryable: transient_http(&error),
                     answered: true,
                 });
             }
@@ -277,10 +267,7 @@ pub(crate) fn read_bounded(
     reader
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|source| PqtyError::Io {
-            path: PathBuf::from(description),
-            source,
-        })?;
+        .map_err(PqtyError::io(Path::new(description)))?;
     if bytes.len() as u64 > limit {
         return Err(PqtyError::Usage(format!(
             "{description} exceeded the {limit}-byte limit"
@@ -290,10 +277,7 @@ pub(crate) fn read_bounded(
 }
 
 pub(super) fn read_file_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, PqtyError> {
-    let metadata = fs::metadata(path).map_err(|source| PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let metadata = fs::metadata(path).map_err(PqtyError::io(path))?;
     if metadata.len() > limit {
         return Err(PqtyError::Usage(format!(
             "cached artifact {} is {} bytes; limit is {limit}",
@@ -301,10 +285,7 @@ pub(super) fn read_file_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Pqty
             metadata.len()
         )));
     }
-    let file = fs::File::open(path).map_err(|source| PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let file = fs::File::open(path).map_err(PqtyError::io(path))?;
     read_bounded(file, limit, &path.display().to_string())
 }
 
