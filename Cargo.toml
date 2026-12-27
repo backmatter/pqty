@@ -10,6 +10,13 @@ license = "MIT"
 homepage = "https://github.com/backmatter/pqty"
 repository = "https://github.com/backmatter/pqty"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+pedantic = "warn"
+
 [package]
 name = "pqty"
 version.workspace = true
@@ -36,7 +43,6 @@ include = [
     "/README.md",
     "/SECURITY.md",
     "/LICENSE",
-    "/Cargo.lock",
 ]
 
 [dependencies]
@@ -61,12 +67,8 @@ toml_edit = "0.25"
 [dev-dependencies]
 jsonschema = { version = "0.60", default-features = false }
 
-[lints.rust]
-unsafe_code = "forbid"
-
-[lints.clippy]
-all = "warn"
-pedantic = "warn"
+[lints]
+workspace = true
 
 # Faster dev/test builds: line tables keep panics and backtraces readable,
 # while dropping full debug info shortens links and cuts memory use.
