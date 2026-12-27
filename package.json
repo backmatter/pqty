@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "vp check adapters/browser",
+    "check": "vp check adapters/browser scripts",
     "test:browser": "node scripts/check-browser-files.mjs"
   },
   "devDependencies": {
