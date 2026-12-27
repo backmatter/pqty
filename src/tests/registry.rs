@@ -435,7 +435,7 @@ fn bounded_reads_and_decompression_writes_reject_oversized_artifacts() {
     assert_eq!(read_bounded(&b"abcd"[..], 4, "fixture").unwrap(), b"abcd");
     assert!(read_bounded(&b"abcde"[..], 4, "fixture").is_err());
 
-    let mut writer = BoundedWriter::new(4, "fixture");
+    let mut writer = BoundedWriter::new(Vec::new(), 4, "fixture");
     writer.write_all(b"abcd").unwrap();
     assert!(writer.write_all(b"e").is_err());
 }
