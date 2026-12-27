@@ -27,7 +27,7 @@ pub use trust::REGISTRY_SIGNED_SCHEMA;
 pub(crate) use inputs::{font_provider, has_registry_inputs};
 pub(crate) use language::locked_languages;
 pub(crate) use model::{basename, is_texmf_runfile};
-pub(crate) use resolution::{normalized_consumer_requirements, resolved_from};
+pub(crate) use resolution::{expand_dependencies, normalized_consumer_requirements, resolved_from};
 pub(crate) use snapshot::{PackageRequest, validate_artifacts};
 pub(crate) use tlpdb::locate_tlpdb;
 pub(crate) use trust::{
