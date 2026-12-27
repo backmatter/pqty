@@ -225,16 +225,15 @@ pub fn prepare_package(
     if matches!(source.of_provider(false), PackageByteSource::Remote { .. })
         && metadata.container_checksum.is_some()
         && let Some(manifest) = read_cached(&cached)?
-    {
-        manifest.validate_against(index)?;
+        && manifest.validate_against(index).is_ok()
         // Hosts serve these objects next. Damaged ones are fetched again here
         // rather than failing every later request.
-        if manifest.files.iter().all(|file| {
+        && manifest.files.iter().all(|file| {
             copy_object(store, &file.digest, &mut std::io::sink(), false)
                 .is_ok_and(|size| size == file.size)
-        }) {
-            return Ok(manifest);
-        }
+        })
+    {
+        return Ok(manifest);
     }
     let mut report = MaterializeReport::new(store.to_owned(), None);
     let materialized = materialize_provider(
@@ -266,6 +265,7 @@ pub fn prepare_package(
     Ok(manifest)
 }
 
+/// A record that does not parse counts as absent, because it can be rebuilt.
 fn read_cached(path: &Path) -> Result<Option<PackageManifest>, PqtyError> {
     match fs::File::open(path) {
         Ok(file) => {
@@ -274,7 +274,7 @@ fn read_cached(path: &Path) -> Result<Option<PackageManifest>, PqtyError> {
                 crate::MAX_TLPDB_EXPANDED_BYTES,
                 "cached package manifest",
             )?;
-            Ok(Some(serde_json::from_slice(&bytes)?))
+            Ok(serde_json::from_slice(&bytes).ok())
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(PqtyError::io(path)(source)),
@@ -453,6 +453,41 @@ mod tests {
         assert_eq!(fs::read(container.path()).unwrap(), bytes);
         for file in &recovered.files {
             copy_package_file(&recovered, &store, &file.tds_path, &mut std::io::sink()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_prepared_record_that_no_longer_validates_is_rebuilt() {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("store");
+        let bytes = archive();
+        let (url, task) = serve_archive(&bytes);
+        let index = registry(&bytes, &url);
+        let source = PackageByteSource::Remote {
+            base_url: url,
+            cache_dir: root.path().join("containers"),
+            offline: false,
+            allow_insecure: true,
+        };
+        let prepared = prepare_package(&index, "demo", &source, &store).unwrap();
+        task.join().unwrap();
+        let record = fs::read_dir(store.join("prepared"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        // Another version of pqty can classify files or read font maps differently.
+        let mut older = prepared.clone();
+        older.files[0].kind = crate::ResourceKind::Map;
+        older.fingerprint = older.compute_fingerprint().unwrap();
+        for stale in [serde_json::to_vec(&older).unwrap(), b"{".to_vec()] {
+            fs::write(&record, stale).unwrap();
+            let rebuilt = prepare_package(&index, "demo", &source, &store).unwrap();
+            assert_eq!(rebuilt.fingerprint, prepared.fingerprint);
+            let written: PackageManifest =
+                serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+            assert_eq!(written.fingerprint, prepared.fingerprint);
         }
     }
 
