@@ -23,10 +23,47 @@ const CORPUS_CASES: &[CorpusCase] = &[
 
 pub(crate) fn verify_all() -> Result<()> {
     let harness = Harness::new()?;
-    verify_common_with(&harness)?;
-    verify_convergence_with(&harness)?;
-    verify_corpus_with(&harness, &[])?;
+    let suites: [fn(&Harness) -> Result<()>; 3] =
+        [verify_common_with, verify_convergence_with, |harness| {
+            verify_corpus_with(harness, &[])
+        }];
+    in_parallel(&suites, |suite| suite(&harness))?;
     Ok(())
+}
+
+/// Runs checks that share nothing at the same time, and reports every failure.
+fn in_parallel<I: Sync, T: Send>(
+    items: &[I],
+    check: impl Fn(&I) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    let check = &check;
+    let results = std::thread::scope(|scope| {
+        let threads = items
+            .iter()
+            .map(|item| scope.spawn(move || check(item).map_err(|error| error.to_string())))
+            .collect::<Vec<_>>();
+        threads
+            .into_iter()
+            .map(|thread| {
+                thread
+                    .join()
+                    .unwrap_or_else(|_| Err("a check panicked".to_owned()))
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut passed = Vec::new();
+    let mut failures = Vec::new();
+    for result in results {
+        match result {
+            Ok(value) => passed.push(value),
+            Err(error) => failures.push(error),
+        }
+    }
+    if failures.is_empty() {
+        Ok(passed)
+    } else {
+        Err(message(failures.join("\n")))
+    }
 }
 
 pub(crate) fn verify_common() -> Result<()> {
@@ -343,10 +380,8 @@ fn verify_corpus_with(harness: &Harness, requested: &[String]) -> Result<()> {
     let extra_engine_root = optional_existing_directory("PQTY_CORPUS_ENGINE_ROOT")?;
     let tlpdb = optional_existing_file("PQTY_CORPUS_TLPDB")?;
     let engine_roots = texlive.corpus_engine_roots(extra_engine_root.as_deref());
-    let mut metrics = Vec::new();
-
-    for case in selected {
-        let metric = if case.runtime {
+    let metrics = in_parallel(&selected, |case| {
+        let result = if case.runtime {
             run_runtime_case(
                 harness,
                 case.name,
@@ -355,19 +390,19 @@ fn verify_corpus_with(harness: &Harness, requested: &[String]) -> Result<()> {
                 &engine_roots,
                 extra_engine_root.as_deref(),
                 tlpdb.as_deref(),
-            )?
+            )
         } else {
             run_static_case(
                 harness,
-                case,
+                *case,
                 work,
                 &engine_roots,
                 extra_engine_root.as_deref(),
                 tlpdb.as_deref(),
-            )?
+            )
         };
-        metrics.push(metric);
-    }
+        result.map_err(|error| message(format!("corpus case {}: {error}", case.name)))
+    })?;
 
     let metrics_path = harness.repo.join("target/corpus-metrics.json");
     if let Some(parent) = metrics_path.parent() {
