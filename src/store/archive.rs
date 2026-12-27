@@ -2,74 +2,46 @@ use crate::store::normalize_runfile;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::{
     MAX_ARCHIVE_ENTRY_BYTES, MAX_CONTAINER_EXPANDED_BYTES, MAX_PROVIDER_RUNFILES,
     MIN_CONTAINER_EXPANDED_BYTES, PqtyError, temporary_file, validate_tds_path,
 };
 
-pub(crate) struct BoundedWriter {
-    bytes: Vec<u8>,
-    limit: u64,
-    description: String,
-}
-
-impl BoundedWriter {
-    pub(crate) fn new(limit: u64, description: impl Into<String>) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit,
-            description: description.into(),
-        }
-    }
-
-    fn into_inner(self) -> Vec<u8> {
-        self.bytes
-    }
-}
-
-impl Write for BoundedWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let next = (self.bytes.len() as u64).saturating_add(bytes.len() as u64);
-        if next > self.limit {
-            return Err(io::Error::other(format!(
-                "{} exceeded the {}-byte decompression limit",
-                self.description, self.limit
-            )));
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-struct BoundedFileWriter {
-    file: tempfile::NamedTempFile,
+pub(crate) struct BoundedWriter<W> {
+    inner: W,
     written: u64,
     limit: u64,
     description: String,
 }
 
-impl Write for BoundedFileWriter {
+impl<W> BoundedWriter<W> {
+    pub(crate) fn new(inner: W, limit: u64, description: impl Into<String>) -> Self {
+        Self {
+            inner,
+            written: 0,
+            limit,
+            description: description.into(),
+        }
+    }
+}
+
+impl<W: Write> Write for BoundedWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let next = self.written.saturating_add(bytes.len() as u64);
-        if next > self.limit {
+        if self.written.saturating_add(bytes.len() as u64) > self.limit {
             return Err(io::Error::other(format!(
                 "{} exceeded the {}-byte decompression limit",
                 self.description, self.limit
             )));
         }
-        let written = self.file.write(bytes)?;
-        self.written = self.written.saturating_add(written as u64);
+        let written = self.inner.write(bytes)?;
+        self.written += written as u64;
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.inner.flush()
     }
 }
 
@@ -78,10 +50,10 @@ pub(super) fn decompress_xz_bounded(
     limit: u64,
     description: &str,
 ) -> Result<Vec<u8>, PqtyError> {
-    let mut output = BoundedWriter::new(limit, description);
+    let mut output = BoundedWriter::new(Vec::new(), limit, description);
     lzma_rs::xz_decompress(&mut std::io::BufReader::new(compressed), &mut output)
         .map_err(|error| PqtyError::Usage(format!("xz decompress {description}: {error:?}")))?;
-    Ok(output.into_inner())
+    Ok(output.inner)
 }
 
 pub(super) fn container_expanded_limit(compressed_size: u64) -> u64 {
@@ -114,22 +86,19 @@ pub(super) fn decompress_xz_file(
     provider: &str,
     expanded_limit: u64,
 ) -> Result<tempfile::NamedTempFile, PqtyError> {
-    let mut output = BoundedFileWriter {
-        file: temporary_file(cache_path, "expanded")?,
-        written: 0,
-        limit: expanded_limit,
-        description: provider.to_owned(),
-    };
+    let mut output = BoundedWriter::new(
+        temporary_file(cache_path, "expanded")?,
+        expanded_limit,
+        provider,
+    );
     lzma_rs::xz_decompress(compressed, &mut output).map_err(|error| {
         PqtyError::Usage(format!("xz decompress container {provider}: {error:?}"))
     })?;
     // The expanded archive is scratch data that never outlives this process, so
     // it is not flushed to disk.
-    output.file.rewind().map_err(|source| PqtyError::Io {
-        path: output.file.path().to_owned(),
-        source,
-    })?;
-    Ok(output.file)
+    let mut file = output.inner;
+    file.rewind().map_err(PqtyError::io(file.path()))?;
+    Ok(file)
 }
 
 pub(super) fn visit_required_tar(
@@ -138,7 +107,7 @@ pub(super) fn visit_required_tar(
     runfiles: &[String],
     visitor: &mut super::FileVisitor<'_>,
 ) -> Result<(), PqtyError> {
-    let container = PathBuf::from("<container>");
+    let container = Path::new("<container>");
     let mut aliases = BTreeMap::new();
     let mut required = BTreeSet::new();
     for runfile in runfiles {
@@ -163,19 +132,10 @@ pub(super) fn visit_required_tar(
     let mut archive = tar::Archive::new(reader);
     let mut selected = BTreeSet::new();
     let mut selected_bytes = 0_u64;
-    let entries = archive.entries().map_err(|source| PqtyError::Io {
-        path: container.clone(),
-        source,
-    })?;
+    let entries = archive.entries().map_err(PqtyError::io(container))?;
     for entry in entries {
-        let mut entry = entry.map_err(|source| PqtyError::Io {
-            path: container.clone(),
-            source,
-        })?;
-        let path = entry.path().map_err(|source| PqtyError::Io {
-            path: container.clone(),
-            source,
-        })?;
+        let mut entry = entry.map_err(PqtyError::io(container))?;
+        let path = entry.path().map_err(PqtyError::io(container))?;
         let path = path
             .to_str()
             .ok_or_else(|| {
@@ -195,18 +155,13 @@ pub(super) fn visit_required_tar(
                 "required container entry {path} for {provider} is not a regular file"
             )));
         }
-        let declared_size = entry.header().size().map_err(|source| PqtyError::Io {
-            path: container.clone(),
-            source,
-        })?;
+        let declared_size = entry.header().size().map_err(PqtyError::io(container))?;
         if declared_size > MAX_ARCHIVE_ENTRY_BYTES {
             return Err(PqtyError::Usage(format!(
                 "container entry {path} declares {declared_size} bytes; per-entry limit is {MAX_ARCHIVE_ENTRY_BYTES}"
             )));
         }
-        selected_bytes = selected_bytes
-            .checked_add(declared_size)
-            .ok_or_else(|| PqtyError::Usage("selected archive size overflow".to_string()))?;
+        selected_bytes += declared_size;
         if selected_bytes > MAX_CONTAINER_EXPANDED_BYTES {
             return Err(PqtyError::Usage(format!(
                 "selected runfiles for {provider} exceed the {MAX_CONTAINER_EXPANDED_BYTES}-byte provider limit"
@@ -218,10 +173,10 @@ pub(super) fn visit_required_tar(
             )));
         }
         visitor(placement, &mut entry)?;
-        if entry.read(&mut [0_u8; 1]).map_err(|source| PqtyError::Io {
-            path: container.clone(),
-            source,
-        })? != 0
+        if entry
+            .read(&mut [0_u8; 1])
+            .map_err(PqtyError::io(container))?
+            != 0
         {
             return Err(PqtyError::Usage(
                 "archive visitor did not consume its selected file".to_string(),
