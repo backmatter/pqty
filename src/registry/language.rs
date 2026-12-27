@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::inputs::input_files;
 use super::model::matches_request;
 use crate::{
     LockFile, PackageRegistry, PqtyError, Registry, TlpdbIndex, normalize_runfile, require_runtime,
@@ -279,24 +280,8 @@ impl TlpdbIndex {
     }
 
     fn language_file(&self, request: &str) -> Result<String, PqtyError> {
-        let request = normalize_runfile(request).1;
-        let providers = if request.contains('/') {
-            self.providers_of_path(&request)
-        } else {
-            self.providers_of_file(&request)
-        };
-        let paths = providers
-            .iter()
-            .flat_map(|provider| {
-                self.packages[*provider]
-                    .runfiles
-                    .iter()
-                    .map(|path| normalize_runfile(path).1)
-            })
-            .filter(|path| matches_request(path, &request))
-            .collect::<Vec<_>>();
-        match paths.as_slice() {
-            [path] => Ok(path.clone()),
+        match input_files(self, request).as_slice() {
+            [(_, path)] => Ok(path.clone()),
             [] => Err(PqtyError::usage(format!(
                 "declared language file is absent from the selected registry: {request}"
             ))),

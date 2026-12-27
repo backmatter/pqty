@@ -1,8 +1,8 @@
 //! Snapshot-bound font-map metadata. Backend/profile selection stays with hosts.
-use super::model::basename;
+use super::inputs::input_files;
 use crate::{
     LockFile, MAX_CLOSURE_RUNFILES, PackageRegistry, PqtyError, Registry, ResolvedEnvironment,
-    TlpdbIndex, normalize_runfile, validate_materialized_lock, validate_tds_path,
+    TlpdbIndex, validate_materialized_lock, validate_tds_path,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -109,19 +109,10 @@ impl TlpdbIndex {
                 .collect::<BTreeSet<_>>();
             for declaration in declarations {
                 let tds_path = if declaration.parameters.is_empty() {
-                    let candidates = self
-                        .providers_of_file(&declaration.name)
+                    let mut candidates = input_files(self, &declaration.name)
                         .into_iter()
-                        .flat_map(|owner| {
-                            self.package(owner).into_iter().flat_map(move |package| {
-                                package.runfiles.iter().filter_map(move |file| {
-                                    let path = normalize_runfile(file).1;
-                                    (basename(&path) == declaration.name).then_some((owner, path))
-                                })
-                            })
-                        })
-                        .collect::<BTreeSet<_>>();
-                    let mut candidates = candidates.into_iter();
+                        .collect::<BTreeSet<_>>()
+                        .into_iter();
                     let (owner, path) = candidates.next().ok_or_else(|| {
                         PqtyError::usage(format!("font map is missing: {}", declaration.name))
                     })?;
@@ -131,7 +122,7 @@ impl TlpdbIndex {
                             declaration.name
                         )));
                     }
-                    if locked_files.get(path.as_str()).copied() != Some(owner) {
+                    if locked_files.get(path.as_str()).copied() != Some(owner.as_str()) {
                         return Err(PqtyError::usage(format!(
                             "font map is outside the exact lock: {path}"
                         )));

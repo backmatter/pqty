@@ -86,6 +86,20 @@ fn comma_separated_patterns_and_exceptions_are_all_required() {
 }
 
 #[test]
+fn a_file_outside_texmf_does_not_make_a_language_ambiguous() {
+    let metadata = METADATA.replace(
+        " texmf-dist/tex/generic/hyph-demo/loadhyph-demo.tex",
+        " texmf-dist/tex/generic/hyph-demo/loadhyph-demo.tex\n tlpkg/demo/loadhyph-demo.tex",
+    );
+    let index = TlpdbIndex::try_parse(&metadata, Path::new("tlpkg/texlive.tlpdb")).unwrap();
+    let manifest = index.resolve_languages(&["demo".into()]).unwrap();
+    assert_eq!(
+        manifest.languages[0].declaration.loader,
+        "tex/generic/hyph-demo/loadhyph-demo.tex"
+    );
+}
+
+#[test]
 fn language_aliases_pin_declared_data_and_transitive_providers() {
     let index = TlpdbIndex::try_parse(METADATA, Path::new("tlpkg/texlive.tlpdb")).unwrap();
     let mut lock = scan_main(br"\relax");
