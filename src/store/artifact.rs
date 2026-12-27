@@ -481,18 +481,16 @@ mod tests {
     use sha2::{Digest as _, Sha256};
 
     use super::*;
-    use crate::tests::temporary_test_root;
 
     struct Download {
-        root: PathBuf,
+        root: tempfile::TempDir,
         artifact: Artifact,
     }
 
     impl Download {
         fn new(format: ArtifactFormat, bytes: &[u8], members: &[(&str, &str)]) -> Self {
-            let root = temporary_test_root("artifact");
-            fs::create_dir_all(&root).unwrap();
-            let path = root.join("download");
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("download");
             fs::write(&path, bytes).unwrap();
             Self {
                 artifact: Artifact {
@@ -517,7 +515,7 @@ mod tests {
                 std::slice::from_ref(&self.artifact),
                 &files,
                 &ArtifactAccess {
-                    cache_dir: &self.root.join("cache"),
+                    cache_dir: &self.root.path().join("cache"),
                     offline: false,
                     allow_insecure: true,
                 },
@@ -536,12 +534,6 @@ mod tests {
 
         fn error(&self) -> String {
             self.read().unwrap_err().to_string()
-        }
-    }
-
-    impl Drop for Download {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
         }
     }
 
@@ -657,10 +649,10 @@ mod tests {
     fn changed_or_missing_downloads_fall_back_to_the_next_location() {
         let mut download = Download::new(ArtifactFormat::File, b"% demo", &[(STYLE, "demo.sty")]);
         let good = download.artifact.urls[0].clone();
-        let changed = download.root.join("changed");
+        let changed = download.root.path().join("changed");
         fs::write(&changed, b"% evil").unwrap();
         let changed = url::Url::from_file_path(&changed).unwrap().to_string();
-        let gone = url::Url::from_file_path(download.root.join("gone"))
+        let gone = url::Url::from_file_path(download.root.path().join("gone"))
             .unwrap()
             .to_string();
         download.artifact.urls = vec![gone.clone(), changed.clone()];
@@ -669,7 +661,9 @@ mod tests {
         // Nothing here came from a host, so there is no author to blame.
         assert!(!error.contains("Its author"), "{error}");
         assert_eq!(
-            fs::read_dir(download.root.join("cache")).unwrap().count(),
+            fs::read_dir(download.root.path().join("cache"))
+                .unwrap()
+                .count(),
             0
         );
         download.artifact.urls = vec![gone, changed, good];

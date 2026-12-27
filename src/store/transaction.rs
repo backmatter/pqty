@@ -227,7 +227,8 @@ mod tests {
 
     #[test]
     fn store_lock_waits_and_is_reusable_after_owner_exits() {
-        let root = crate::tests::temporary_test_root("store-lock");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("store");
         let held = FileGuard::store(&root).unwrap();
         let path = root.join(".pqty-store.lock");
         let contender = fs::OpenOptions::new()
@@ -256,13 +257,12 @@ mod tests {
             .unwrap();
         worker.join().unwrap();
         assert!(path.is_file(), "the lock inode survives its owner");
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn destination_lock_prevents_competing_installers() {
-        let root = crate::tests::temporary_test_root("target-lock");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let held = Installation::acquire(&root.join("texmf")).unwrap();
         let lock = root.join(".texmf.pqty-install/lock");
         let contender = fs::OpenOptions::new()
@@ -278,6 +278,5 @@ mod tests {
         assert!(contender.try_lock().is_ok());
         contender.unlock().unwrap();
         drop(contender);
-        fs::remove_dir_all(root).unwrap();
     }
 }

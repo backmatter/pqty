@@ -1,18 +1,10 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::{
     LockFile, MemorySourceTree, PackageByteSource, TlpdbIndex, VirtualPath, hydrate_lock, resolve,
     scan_source,
 };
-
-pub(crate) fn temporary_test_root(label: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    std::env::temp_dir().join(format!("pqty-{label}-test-{}-{nonce}", std::process::id()))
-}
 
 #[cfg(unix)]
 pub(crate) fn make_test_writable(path: &Path) {
@@ -62,8 +54,9 @@ pub(crate) fn assert_schema(schema: &str, artifact: &impl serde::Serialize) {
         .unwrap_or_else(|error| panic!("{error}"));
 }
 
-fn convergence_fixture() -> (PathBuf, TlpdbIndex, LockFile) {
-    let root = temporary_test_root("convergence");
+fn convergence_fixture() -> (tempfile::TempDir, TlpdbIndex, LockFile) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let tlpdb = root.join("tlpkg/texlive.tlpdb");
     fs::create_dir_all(tlpdb.parent().unwrap()).unwrap();
     let metadata = concat!(
@@ -141,11 +134,11 @@ fn convergence_fixture() -> (PathBuf, TlpdbIndex, LockFile) {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("store"),
     )
     .unwrap();
-    (root, index, lock)
+    (temporary, index, lock)
 }
 
 mod environment;

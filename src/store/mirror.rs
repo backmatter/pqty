@@ -146,6 +146,5 @@ mod tests {
         mirror_packages(&index, &source, &store, &output).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"same bytes");
         assert!(mirror_packages(&index, &source, &store, &store).is_err());
-        crate::tests::make_test_tree_writable(root.path());
     }
 }

@@ -447,7 +447,8 @@ mod tests {
 
     #[test]
     fn registry_metadata_retries_a_transient_failure_of_the_package_host() {
-        let root = crate::tests::temporary_test_root("registry-retry");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("cache");
         let (url, task) = serve(vec![
             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nname cm\n\n",
@@ -456,12 +457,12 @@ mod tests {
             super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
         task.join().unwrap();
         assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn registry_metadata_that_did_not_change_is_read_from_the_cache() {
-        let root = crate::tests::temporary_test_root("registry-revalidate");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("cache");
         let (url, task) = serve(vec![
             b"HTTP/1.1 200 OK\r\nETag: \"a\"\r\nContent-Length: 9\r\nConnection: close\r\n\r\nname cm\n\n",
             b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n",
@@ -472,16 +473,16 @@ mod tests {
             assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
         }
         task.join().unwrap();
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn registry_metadata_gives_up_after_three_attempts_and_names_the_url() {
-        let root = crate::tests::temporary_test_root("registry-retry-limit");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let unavailable: &[u8] =
             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let (url, task) = serve(vec![unavailable; 3]);
-        let error = super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true)
+        let error = super::fetch_tlpdb(&url, root, MetadataCachePolicy::Revalidate, true)
             .unwrap_err()
             .to_string();
         task.join().unwrap();
@@ -490,21 +491,20 @@ mod tests {
             error.contains(&format!("fetch {url}: HTTP status 503")),
             "{error}"
         );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
     fn registry_metadata_does_not_retry_a_permanent_failure() {
-        let root = crate::tests::temporary_test_root("registry-terminal");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let (url, task) = serve(vec![
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         ]);
-        let error = super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true)
+        let error = super::fetch_tlpdb(&url, root, MetadataCachePolicy::Revalidate, true)
             .unwrap_err()
             .to_string();
         task.join().unwrap();
         assert_eq!(error, format!("fetch {url}: HTTP status 404"));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

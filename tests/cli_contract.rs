@@ -1,22 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-static TEMPORARY_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn temporary_root() -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let sequence = TEMPORARY_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "pqty-cli-contract-test-{}-{nonce}-{sequence}",
-        std::process::id()
-    ))
-}
+use tempfile::TempDir;
 
 fn pqty(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_pqty"));
@@ -59,38 +45,25 @@ fn make_writable(path: &Path) {
     fs::set_permissions(path, permissions).expect("writable");
 }
 
-fn make_tree_writable(path: &Path) {
-    if !path.exists() {
-        return;
-    }
-    if path.is_dir() {
-        for entry in fs::read_dir(path).expect("directory") {
-            make_tree_writable(&entry.expect("entry").path());
-        }
-    } else {
-        make_writable(path);
-    }
-}
-
 #[test]
 fn a_local_project_runs_from_scan_to_convergence() {
-    let (root, tlpdb) = create_fixture();
-    let (exact_lock, lock_store) = run_resolution_commands(&root, &tlpdb);
-    run_environment_commands(&root, &exact_lock, &lock_store);
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).expect("cleanup");
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    let (exact_lock, lock_store) = run_resolution_commands(root, &tlpdb);
+    run_environment_commands(root, &exact_lock, &lock_store);
 }
 
 #[test]
 fn language_and_lazy_file_contracts_work_offline_across_portable_stores() {
-    let (root, tlpdb) = create_language_fixture();
+    let (temporary, tlpdb) = create_language_fixture();
+    let root = temporary.path();
     let capabilities =
-        run_ok(pqty(&root).args(["capabilities", "--schema", "pqty.capabilities/v1"]));
+        run_ok(pqty(root).args(["capabilities", "--schema", "pqty.capabilities/v1"]));
     validate_json_schema(
         include_str!("../schemas/pqty.capabilities.schema.json"),
         &capabilities.stdout,
     );
-    let mut query = pqty(&root);
+    let mut query = pqty(root);
     query.args([
         "languages",
         "--language",
@@ -109,7 +82,7 @@ fn language_and_lazy_file_contracts_work_offline_across_portable_stores() {
 
     let lock_path = root.join("language.lock");
     let store = root.join("language-store");
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args([
         "--offline",
         "lock",
@@ -125,7 +98,7 @@ fn language_and_lazy_file_contracts_work_offline_across_portable_stores() {
     let lock = pqty::read_lock(&lock_path).unwrap();
     assert_eq!(lock.closure.len(), 4);
     assert_eq!(lock.consumer_requirements.files, languages.runtime_files());
-    let mut query = pqty(&root);
+    let mut query = pqty(root);
     query.args(["--offline", "languages", "--language", "demo"]);
     arg_path(&mut query, "--lock", &lock_path);
     let bound = run_ok(&mut query);
@@ -138,7 +111,7 @@ fn language_and_lazy_file_contracts_work_offline_across_portable_stores() {
     command.args(["--require-language", "demo-alias"]);
     run_ok(&mut command);
     assert_eq!(fs::read(&lock_path).unwrap(), original);
-    let mut files = pqty(&root);
+    let mut files = pqty(root);
     files.args(["--offline", "files"]);
     arg_path(&mut files, "--lock", &lock_path);
     arg_path(&mut files, "--store", &store);
@@ -166,17 +139,15 @@ fn language_and_lazy_file_contracts_work_offline_across_portable_stores() {
         );
     }
 
-    let (imported_lock, imported_store) = copy_portable_store(&root, &lock_path, &store);
+    let (imported_lock, imported_store) = copy_portable_store(root, &lock_path, &store);
     // Files needs neither registry metadata nor the original package tree.
     fs::remove_file(&tlpdb).unwrap();
     fs::remove_dir_all(root.join("texmf-dist")).unwrap();
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "files"]);
     arg_path(&mut command, "--lock", &imported_lock);
     arg_path(&mut command, "--store", &imported_store);
     assert_eq!(run_ok(&mut command).stdout, exported.stdout);
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 fn copy_portable_store(root: &Path, lock_path: &Path, store: &Path) -> (PathBuf, PathBuf) {
@@ -200,22 +171,23 @@ fn copy_portable_store(root: &Path, lock_path: &Path, store: &Path) -> (PathBuf,
 
 #[test]
 fn language_extension_and_failed_exports_preserve_existing_artifacts() {
-    let (root, tlpdb) = create_language_fixture();
+    let (temporary, tlpdb) = create_language_fixture();
+    let root = temporary.path();
     let lock_path = root.join("pqty.lock");
     let store = root.join("store");
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "lock", "main.tex"]);
     arg_path(&mut command, "--tlpdb", &tlpdb);
     arg_path(&mut command, "--store", &store);
     run_ok(&mut command);
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "require", "--language", "demo-alias"]);
     arg_path(&mut command, "--store", &store);
     run_ok(&mut command);
     let original = fs::read(&lock_path).unwrap();
     let lock = pqty::read_lock(&lock_path).unwrap();
     assert_eq!(lock.closure.len(), 4);
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "require", "--language", "absent"]);
     arg_path(&mut command, "--store", &store);
     assert!(!command.output().unwrap().status.success());
@@ -223,7 +195,7 @@ fn language_extension_and_failed_exports_preserve_existing_artifacts() {
 
     let output = root.join("manifest.json");
     fs::write(&output, b"previous artifact").unwrap();
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "languages", "--language", "absent"]);
     arg_path(&mut command, "--lock", &lock_path);
     arg_path(&mut command, "--output", &output);
@@ -236,7 +208,7 @@ fn language_extension_and_failed_exports_preserve_existing_artifacts() {
             .replace("revision 1", "revision 99"),
     )
     .unwrap();
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "require", "--language", "demo"]);
     arg_path(&mut command, "--store", &store);
     assert!(!command.output().unwrap().status.success());
@@ -247,7 +219,7 @@ fn language_extension_and_failed_exports_preserve_existing_artifacts() {
     let object = store.join(&digest[..2]).join(digest);
     make_writable(&object);
     fs::write(&object, b"corrupt package bytes").unwrap();
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args(["--offline", "files"]);
     arg_path(&mut command, "--store", &store);
     arg_path(&mut command, "--output", &output);
@@ -255,8 +227,6 @@ fn language_extension_and_failed_exports_preserve_existing_artifacts() {
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("corrupt"));
     assert_eq!(fs::read(&output).unwrap(), b"previous artifact");
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 fn validate_json_schema(schema: &str, artifact: &[u8]) {
@@ -269,9 +239,10 @@ fn validate_json_schema(schema: &str, artifact: &[u8]) {
     .unwrap();
 }
 
-fn create_language_fixture() -> (PathBuf, PathBuf) {
+fn create_language_fixture() -> (TempDir, PathBuf) {
     use pqty::PackageRegistry as _;
-    let (root, tlpdb) = create_fixture();
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
     let metadata = include_str!("fixtures/languages/texlive.tlpdb")
         .split_once("\n\n")
         .unwrap()
@@ -289,11 +260,12 @@ fn create_language_fixture() -> (PathBuf, PathBuf) {
             fs::write(path, b"% synthetic language fixture\n").unwrap();
         }
     }
-    (root, tlpdb)
+    (temporary, tlpdb)
 }
 
-fn create_fixture() -> (PathBuf, PathBuf) {
-    let root = temporary_root();
+fn create_fixture() -> (TempDir, PathBuf) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let tlpdb = root.join("tlpkg/texlive.tlpdb");
     fs::create_dir_all(tlpdb.parent().expect("tlpdb parent")).expect("tlpdb directory");
     fs::write(root.join("main.tex"), br"\usepackage{foo}").expect("source");
@@ -326,7 +298,7 @@ fn create_fixture() -> (PathBuf, PathBuf) {
         ),
     )
     .expect("tlpdb");
-    (root, tlpdb)
+    (temporary, tlpdb)
 }
 
 fn run_resolution_commands(root: &Path, tlpdb: &Path) -> (PathBuf, PathBuf) {
@@ -448,9 +420,9 @@ fn run_environment_commands(root: &Path, exact_lock: &Path, lock_store: &Path) {
 
 #[test]
 fn direct_usage_errors_do_not_repeat_the_command_name() {
-    let root = temporary_root();
-    fs::create_dir_all(&root).expect("temporary root");
-    let output = pqty(&root)
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let output = pqty(root)
         .arg("require")
         .output()
         .expect("run invalid require");
@@ -459,15 +431,14 @@ fn direct_usage_errors_do_not_repeat_the_command_name() {
         String::from_utf8_lossy(&output.stderr).trim_end(),
         "pqty: `require` needs at least one --file, --provider, or --language"
     );
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).expect("remove temporary root");
 }
 
 #[test]
 fn a_missing_entry_file_is_named_with_and_without_input_roots() {
-    let (root, _) = create_fixture();
+    let (temporary, _) = create_fixture();
+    let root = temporary.path();
     for options in [&[][..], &["--input-root", "texmf-dist"]] {
-        let output = pqty(&root)
+        let output = pqty(root)
             .args(options)
             .args(["scan", "missing.tex"])
             .output()
@@ -478,19 +449,19 @@ fn a_missing_entry_file_is_named_with_and_without_input_roots() {
             "pqty: root TeX file is missing: missing.tex"
         );
     }
-    fs::remove_dir_all(root).expect("cleanup");
 }
 
 #[test]
 fn environment_export_is_atomic_and_matches_stdout() {
-    let (root, tlpdb) = create_fixture();
-    lock_local_fixture(&root, &tlpdb);
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    lock_local_fixture(root, &tlpdb);
     let exact_lock = root.join("pqty.lock");
     let destination = root.join("environment.json");
     fs::write(&destination, b"previous environment").expect("previous environment");
-    let stdout = run_ok(pqty(&root).arg("env").arg("--lock").arg(&exact_lock)).stdout;
+    let stdout = run_ok(pqty(root).arg("env").arg("--lock").arg(&exact_lock)).stdout;
     let output = run_ok(
-        pqty(&root)
+        pqty(root)
             .arg("env")
             .arg("--lock")
             .arg(&exact_lock)
@@ -502,7 +473,7 @@ fn environment_export_is_atomic_and_matches_stdout() {
 
     let invalid_lock = root.join("invalid.lock");
     fs::write(&invalid_lock, b"{}").expect("invalid lock");
-    let failure = pqty(&root)
+    let failure = pqty(root)
         .arg("env")
         .arg("--lock")
         .arg(&invalid_lock)
@@ -517,7 +488,7 @@ fn environment_export_is_atomic_and_matches_stdout() {
     let output_directory = root.join("output-directory");
     fs::create_dir(&output_directory).expect("output directory");
     fs::write(output_directory.join("keep"), b"owned data").expect("existing data");
-    let failure = pqty(&root)
+    let failure = pqty(root)
         .arg("env")
         .arg("--lock")
         .arg(&exact_lock)
@@ -530,15 +501,13 @@ fn environment_export_is_atomic_and_matches_stdout() {
         fs::read(output_directory.join("keep")).expect("preserved data"),
         b"owned data"
     );
-    assert!(!fs::read_dir(&root).expect("directory").any(|entry| {
+    assert!(!fs::read_dir(root).expect("directory").any(|entry| {
         entry
             .expect("entry")
             .file_name()
             .to_string_lossy()
             .contains(".pqty-write-")
     }));
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).expect("cleanup");
 }
 
 fn lock_local_fixture(root: &Path, tlpdb: &Path) -> Output {
@@ -560,7 +529,8 @@ fn fixture_lock(root: &Path) -> serde_json::Value {
 
 #[test]
 fn local_refresh_repairs_a_legacy_closure_missing_declared_core_data() {
-    let (root, tlpdb) = create_fixture();
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
     let metadata = fs::read_to_string(&tlpdb)
         .unwrap()
         .replace("name foo\n", "name foo\ndepend core-data\n");
@@ -568,7 +538,7 @@ fn local_refresh_repairs_a_legacy_closure_missing_declared_core_data() {
     let data = root.join("texmf-dist/web2c/data.tcx");
     fs::create_dir_all(data.parent().unwrap()).unwrap();
     fs::write(data, b"% core data").unwrap();
-    lock_local_fixture(&root, &tlpdb);
+    lock_local_fixture(root, &tlpdb);
     let lock_path = root.join("pqty.lock");
     let mut legacy = pqty::read_lock(&lock_path).unwrap();
     legacy.closure.retain(|entry| entry.provider != "core-data");
@@ -578,7 +548,7 @@ fn local_refresh_repairs_a_legacy_closure_missing_declared_core_data() {
     // This remains a valid old exact artifact; refreshing with metadata must
     // check its data dependencies rather than reusing that incomplete graph.
     pqty::write_lock(&lock_path, &legacy).unwrap();
-    lock_local_fixture(&root, &tlpdb);
+    lock_local_fixture(root, &tlpdb);
     let repaired = pqty::read_lock(&lock_path).unwrap();
     assert!(
         repaired
@@ -595,39 +565,37 @@ fn local_refresh_repairs_a_legacy_closure_missing_declared_core_data() {
             .dependencies,
         ["core-data"]
     );
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn literal_input_changes_and_project_overrides_refresh_the_correct_closure() {
-    let (root, tlpdb) = create_fixture();
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
     for (input, provider) in [("foo.sty", "foo"), ("baz.sty", "baz")] {
         fs::write(root.join("main.tex"), format!("\\input{{{input}}}")).unwrap();
-        lock_local_fixture(&root, &tlpdb);
+        lock_local_fixture(root, &tlpdb);
         let lock = pqty::read_lock(&root.join("pqty.lock")).unwrap();
         assert!(lock.unresolved.is_empty());
         assert_eq!(lock.closure.len(), 1);
         assert_eq!(lock.closure[0].provider, provider);
     }
     fs::write(root.join("baz.sty"), b"% project override").unwrap();
-    lock_local_fixture(&root, &tlpdb);
+    lock_local_fixture(root, &tlpdb);
     let lock = pqty::read_lock(&root.join("pqty.lock")).unwrap();
     assert!(lock.closure.is_empty());
     assert_eq!(lock.inputs[0].resolved_path.as_deref(), Some("baz.sty"));
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_lock_reuse_checks_source_bytes_metadata_and_requirements() {
-    let (root, tlpdb) = create_fixture();
-    lock_local_fixture(&root, &tlpdb);
-    let first = fixture_lock(&root);
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    lock_local_fixture(root, &tlpdb);
+    let first = fixture_lock(root);
     fs::write(root.join("main.tex"), br"\usepackage{foo} changed prose").unwrap();
-    let refreshed = lock_local_fixture(&root, &tlpdb);
+    let refreshed = lock_local_fixture(root, &tlpdb);
     assert!(String::from_utf8_lossy(&refreshed.stdout).contains("refreshed"));
-    let second = fixture_lock(&root);
+    let second = fixture_lock(root);
     assert_eq!(first["closure"], second["closure"]);
     assert_ne!(first["sources"], second["sources"]);
 
@@ -641,9 +609,9 @@ fn local_lock_reuse_checks_source_bytes_metadata_and_requirements() {
         .unwrap()
         .set_times(fs::FileTimes::new().set_modified(modified))
         .unwrap();
-    let changed = lock_local_fixture(&root, &tlpdb);
+    let changed = lock_local_fixture(root, &tlpdb);
     assert!(String::from_utf8_lossy(&changed.stdout).contains("wrote"));
-    let third = fixture_lock(&root);
+    let third = fixture_lock(root);
     assert_ne!(
         second["closure"][0]["integrity"],
         third["closure"][0]["integrity"]
@@ -653,17 +621,17 @@ fn local_lock_reuse_checks_source_bytes_metadata_and_requirements() {
         .unwrap()
         .replace("revision 1", "revision 3");
     fs::write(&tlpdb, metadata).unwrap();
-    lock_local_fixture(&root, &tlpdb);
-    let fourth = fixture_lock(&root);
+    lock_local_fixture(root, &tlpdb);
+    let fourth = fixture_lock(root);
     assert_ne!(third["registries"], fourth["registries"]);
     assert_eq!(fourth["closure"][0]["version"], "tlrev:3");
 
     fs::write(root.join("main.tex"), br"\usepackage{foo,baz}").unwrap();
-    lock_local_fixture(&root, &tlpdb);
-    assert_eq!(fixture_lock(&root)["closure"].as_array().unwrap().len(), 2);
+    lock_local_fixture(root, &tlpdb);
+    assert_eq!(fixture_lock(root)["closure"].as_array().unwrap().len(), 2);
 
     fs::remove_file(&package).unwrap();
-    let removed = pqty(&root)
+    let removed = pqty(root)
         .args(["--offline", "lock", "main.tex"])
         .arg("--tlpdb")
         .arg(&tlpdb)
@@ -678,7 +646,7 @@ fn local_lock_reuse_checks_source_bytes_metadata_and_requirements() {
     // if the document loads it.
     assert!(removed.status.success());
     assert!(String::from_utf8_lossy(&removed.stderr).contains("no registry provider ships foo"));
-    let relocked = fixture_lock(&root);
+    let relocked = fixture_lock(root);
     assert!(
         relocked["closure"]
             .as_array()
@@ -688,22 +656,21 @@ fn local_lock_reuse_checks_source_bytes_metadata_and_requirements() {
         "removed provider must not reuse its old lock"
     );
     assert_eq!(relocked["unresolved"][0]["name"], "foo");
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn reused_local_lock_does_not_bypass_store_verification() {
     use sha2::{Digest as _, Sha256};
-    let (root, tlpdb) = create_fixture();
-    lock_local_fixture(&root, &tlpdb);
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    lock_local_fixture(root, &tlpdb);
     let digest = hex::encode(Sha256::digest(b"% foo"));
     let object = root.join("store").join(&digest[..2]).join(&digest);
     make_writable(&object);
     fs::write(&object, b"% bad").unwrap();
-    let reused = lock_local_fixture(&root, &tlpdb);
+    let reused = lock_local_fixture(root, &tlpdb);
     assert!(String::from_utf8_lossy(&reused.stdout).contains("current"));
-    let install = pqty(&root)
+    let install = pqty(root)
         .args(["--offline", "install", "--link", "copy"])
         .arg("--lock")
         .arg(root.join("pqty.lock"))
@@ -716,13 +683,12 @@ fn reused_local_lock_does_not_bypass_store_verification() {
     assert!(!install.status.success());
     assert!(String::from_utf8_lossy(&install.stderr).contains("corrupt"));
     assert!(!root.join("out/tex/latex/foo/foo.sty").exists());
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn typed_maps_and_single_file_exports_have_negotiated_offline_cli_contracts() {
-    let root = temporary_root();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     fs::create_dir_all(root.join("tlpkg")).unwrap();
     let tlpdb = root.join("tlpkg/texlive.tlpdb");
     let metadata = include_str!("fixtures/font-maps/texlive.tlpdb");
@@ -742,16 +708,16 @@ fn typed_maps_and_single_file_exports_have_negotiated_offline_cli_contracts() {
     }
     fs::write(root.join("main.tex"), br"\usepackage{demo}").unwrap();
     let capabilities =
-        run_ok(pqty(&root).args(["capabilities", "--schema", "pqty.capabilities/v1"]));
+        run_ok(pqty(root).args(["capabilities", "--schema", "pqty.capabilities/v1"]));
     validate_json_schema(
         include_str!("../schemas/pqty.capabilities.schema.json"),
         &capabilities.stdout,
     );
-    let mut lock = pqty(&root);
+    let mut lock = pqty(root);
     lock.args(["--offline", "lock", "main.tex", "--store", "store"]);
     arg_path(&mut lock, "--tlpdb", &tlpdb);
     run_ok(&mut lock);
-    let mut maps = pqty(&root);
+    let mut maps = pqty(root);
     maps.args(["--offline", "font-maps", "--output", "maps.json"]);
     run_ok(&mut maps);
     let original = fs::read(root.join("maps.json")).unwrap();
@@ -761,7 +727,7 @@ fn typed_maps_and_single_file_exports_have_negotiated_offline_cli_contracts() {
     );
     let parsed: pqty::FontMapManifest = serde_json::from_slice(&original).unwrap();
     assert_eq!(parsed.maps.len(), 4);
-    let mut file = pqty(&root);
+    let mut file = pqty(root);
     file.args([
         "--offline",
         "file",
@@ -786,15 +752,14 @@ fn typed_maps_and_single_file_exports_have_negotiated_offline_cli_contracts() {
     file.args(["--path", "absent.map"]);
     assert!(!file.output().unwrap().status.success());
     assert_eq!(fs::read(root.join("export.map")).unwrap(), b"% fixture\n");
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn standalone_package_commands_need_no_project_and_export_only_one_file() {
-    let (root, tlpdb) = create_fixture();
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
     fs::remove_file(root.join("main.tex")).unwrap();
-    let mut command = pqty(&root);
+    let mut command = pqty(root);
     command.args([
         "--offline",
         "package",
@@ -817,7 +782,7 @@ fn standalone_package_commands_need_no_project_and_export_only_one_file() {
     assert_eq!(package.files.len(), 1);
     assert!(!root.join("main.tex").exists());
     assert!(!root.join("pqty.lock").exists());
-    let output = run_ok(pqty(&root).args([
+    let output = run_ok(pqty(root).args([
         "--offline",
         "package-file",
         "--manifest",
@@ -832,7 +797,7 @@ fn standalone_package_commands_need_no_project_and_export_only_one_file() {
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     assert_eq!(fs::read(root.join("public.sty")).unwrap(), b"% foo");
     for version in ["v2", "v3"] {
-        let result = pqty(&root)
+        let result = pqty(root)
             .args([
                 "capabilities",
                 "--schema",
@@ -842,14 +807,13 @@ fn standalone_package_commands_need_no_project_and_export_only_one_file() {
             .unwrap();
         assert!(!result.status.success());
     }
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_local_database_can_be_queried_and_mirrored() {
-    let (root, tlpdb) = create_fixture();
-    let mut query = pqty(&root);
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    let mut query = pqty(root);
     query.arg("registry");
     arg_path(&mut query, "--tlpdb", &tlpdb);
     let plain: serde_json::Value = serde_json::from_slice(&run_ok(&mut query).stdout).unwrap();
@@ -859,7 +823,7 @@ fn a_local_database_can_be_queried_and_mirrored() {
         serde_json::from_slice(&run_ok(query.arg("--runtime-files")).stdout).unwrap();
     assert_eq!(owners["file_owners"]["foo.sty"], serde_json::json!(["foo"]));
 
-    let mut mirror = pqty(&root);
+    let mut mirror = pqty(root);
     mirror.args(["mirror", "--store", "store", "--output", "mirror"]);
     arg_path(&mut mirror, "--tlpdb", &tlpdb);
     run_ok(&mut mirror);
@@ -878,21 +842,20 @@ fn a_local_database_can_be_queried_and_mirrored() {
         .collect::<Vec<_>>();
     objects.sort();
     assert_eq!(objects, [b"% baz", b"% foo"]);
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn local_refresh_keeps_package_requests_no_provider_ships() {
     // An edit refreshes the lock in place; a request no provider ships must
     // stay recorded, or the refreshed lock fails validation (arXiv 2312.00752).
-    let (root, tlpdb) = create_fixture();
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
     fs::write(root.join("main.tex"), br"\usepackage{foo,venue}").unwrap();
-    lock_local_fixture(&root, &tlpdb);
+    lock_local_fixture(root, &tlpdb);
     fs::write(root.join("main.tex"), b"% edited\n\\usepackage{foo,venue}").unwrap();
-    let refreshed = lock_local_fixture(&root, &tlpdb);
+    let refreshed = lock_local_fixture(root, &tlpdb);
     assert!(String::from_utf8_lossy(&refreshed.stdout).contains("refreshed"));
-    let lock = fixture_lock(&root);
+    let lock = fixture_lock(root);
     let venue = lock["unresolved"]
         .as_array()
         .unwrap()
@@ -901,6 +864,4 @@ fn local_refresh_keeps_package_requests_no_provider_ships() {
         .expect("the unprovided request stays recorded");
     assert_eq!(venue["kind"], "package");
     assert_eq!(venue["source"]["line"], 2);
-    make_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }

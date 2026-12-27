@@ -449,7 +449,6 @@ mod tests {
         let mut wrong_snapshot = registry(&bytes, "https://other.invalid/snapshot");
         wrong_snapshot.snapshot_override = Some("2026-07-27".into());
         assert!(cached.validate_against(&wrong_snapshot).is_err());
-        crate::tests::make_test_tree_writable(root.path());
     }
 
     #[test]
@@ -484,7 +483,6 @@ mod tests {
         for file in &recovered.files {
             copy_package_file(&recovered, &store, &file.tds_path, &mut std::io::sink()).unwrap();
         }
-        crate::tests::make_test_tree_writable(root.path());
     }
 
     #[test]
@@ -543,7 +541,6 @@ mod tests {
         crate::tests::make_test_tree_writable(&store);
         fs::remove_file(store.join(&digest[..2]).join(digest)).unwrap();
         assert!(materialize(&source).is_err());
-        crate::tests::make_test_tree_writable(root.path());
     }
 
     #[test]
@@ -588,7 +585,6 @@ mod tests {
         assert_eq!(fs::read(&output).unwrap(), b"previous output");
         assert!(copy_package_file(&package, &store, &package.files[0].tds_path, &mut raw).is_err());
         assert!(raw.is_empty(), "{raw:?}");
-        crate::tests::make_test_tree_writable(root.path());
     }
 
     #[test]

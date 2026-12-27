@@ -1,11 +1,12 @@
 use std::fs;
 
-use crate::tests::{scan_main, temporary_test_root};
+use crate::tests::scan_main;
 use crate::{PackageByteSource, TlpdbIndex, VirtualPath, hydrate_lock, resolve};
 
 #[test]
 fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
-    let root = temporary_test_root("runtime-closure");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let alpha_path = root.join("texmf-dist/tex/latex/alpha/alpha.sty");
     let beta_path = root.join("texmf-dist/tex/latex/beta/beta.image.sty");
     let gamma_path = root.join("texmf-dist/tex/latex/gamma/gamma.sty");
@@ -61,7 +62,7 @@ fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &store,
     )
     .unwrap();
@@ -84,7 +85,6 @@ fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
             .iter()
             .all(|package| package.provider != "engine-core")
     );
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -112,7 +112,8 @@ fn virtual_paths_reject_everything_but_normalized_relative_paths() {
 #[test]
 fn cached_requests_are_resolved_again_when_new_files_disambiguate_them() {
     use crate::PackageRegistry;
-    let root = temporary_test_root("late-runtime-discovery");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let metadata = concat!(
         "name alpha\ncategory Package\nrevision 1\nrunfiles size=1\n RELOC/tex/latex/alpha/alpha.sty\n\n",
         "name beta\ncategory Package\nrevision 1\nrunfiles size=1\n RELOC/tex/latex/beta/beta.sty\n RELOC/tex/latex/beta/shared.def\n\n",
@@ -140,7 +141,7 @@ fn cached_requests_are_resolved_again_when_new_files_disambiguate_them() {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("store"),
     )
     .unwrap();
@@ -157,6 +158,4 @@ fn cached_requests_are_resolved_again_when_new_files_disambiguate_them() {
         .find(|entry| entry.provider == "gamma")
         .unwrap();
     assert_eq!(gamma.requested_by, ["beta"]);
-    super::make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }

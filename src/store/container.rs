@@ -403,8 +403,8 @@ mod tests {
 
     #[test]
     fn transient_status_and_body_disconnect_retry_with_clean_staging() {
-        let root = crate::tests::temporary_test_root("download-retry");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let output = root.join("container.tar.xz");
         fs::write(&output, b"previous verified cache").unwrap();
         let bytes = b"complete verified container";
@@ -428,14 +428,13 @@ mod tests {
         .unwrap();
         task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 
     #[test]
     fn transient_retries_stop_after_three_attempts_without_replacing_cache() {
-        let root = crate::tests::temporary_test_root("download-retry-limit");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let output = root.join("container.tar.xz");
         fs::write(&output, b"previous verified cache").unwrap();
         let response =
@@ -448,8 +447,7 @@ mod tests {
         assert!(error.to_string().contains("after 3 attempt(s)"));
         task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"previous verified cache");
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 
     #[test]
@@ -460,8 +458,8 @@ mod tests {
             b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
             b"HTTP/1.1 302 Found\r\nLocation: ftp://example.invalid/unsafe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
         ] {
-            let root = crate::tests::temporary_test_root("download-terminal");
-            fs::create_dir_all(&root).unwrap();
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path();
             let output = root.join("container.tar.xz");
             fs::write(&output, b"previous verified cache").unwrap();
             let (url, task) = serve_sequence(vec![response], output.clone());
@@ -471,15 +469,14 @@ mod tests {
             assert!(!failure.to_string().contains("container fetch failed"), "{failure}");
             task.join().unwrap();
             assert_eq!(fs::read(&output).unwrap(), b"previous verified cache");
-            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-            fs::remove_dir_all(root).unwrap();
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1);
         }
     }
 
     #[test]
     fn downloads_publish_only_complete_verified_containers_and_preserve_previous_cache() {
-        let root = crate::tests::temporary_test_root("download-stream");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let output = root.join("container.tar.xz");
         let bytes = b"verified synthetic container bytes";
         let checksum = hex::encode(Sha512::digest(bytes));
@@ -498,7 +495,6 @@ mod tests {
         );
         task.join().unwrap();
         assert_eq!(fs::read(&output).unwrap(), bytes);
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 }

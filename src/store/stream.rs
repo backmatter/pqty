@@ -104,7 +104,6 @@ impl Write for HashWriter {
 
 #[cfg(test)]
 mod tests {
-    use crate::tests::{make_test_tree_writable, temporary_test_root};
     use std::{
         fs,
         io::{self, Read},
@@ -206,7 +205,8 @@ mod tests {
 
     #[test]
     fn object_ingestion_streams_and_cleans_failed_staging() {
-        let root = temporary_test_root("bounded-ingestion");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("store");
         let size = 3 * 1024 * 1024 + 17;
         let mut input = Generated { remaining: size };
         let object = super::super::object::store_reader(&root, &mut input, None).unwrap();
@@ -229,7 +229,5 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read_dir(&root).unwrap().count(), before);
-        make_test_tree_writable(&root);
-        fs::remove_dir_all(root).unwrap();
     }
 }

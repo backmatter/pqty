@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::Path;
 
 use base64::Engine as _;
@@ -188,7 +187,8 @@ fn converge(
 
 #[test]
 fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
-    let (root, index, mut lock) = convergence_fixture();
+    let (temporary, index, mut lock) = convergence_fixture();
+    let root = temporary.path();
     let (reloaded, registry_url) = load_convergence_index(&lock, None, None, false, false).unwrap();
     assert!(registry_url.is_none());
     assert_eq!(reloaded.registry(), index.registry());
@@ -219,7 +219,7 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
         ],
     };
 
-    let report = converge(&mut lock, &trace, &index, &root).unwrap();
+    let report = converge(&mut lock, &trace, &index, root).unwrap();
     assert_eq!(report.status, ConvergenceStatus::Changed);
     assert_eq!(report.previous_environment_fingerprint, previous);
     assert_ne!(report.environment_fingerprint, previous);
@@ -248,7 +248,7 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
             .all(|entry| entry.provider != "engine-core")
     );
 
-    let stale = converge(&mut lock, &trace, &index, &root).unwrap_err();
+    let stale = converge(&mut lock, &trace, &index, root).unwrap_err();
     assert!(
         stale
             .to_string()
@@ -256,7 +256,7 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
     );
 
     trace.environment_fingerprint = Some(report.environment_fingerprint.clone());
-    let stable_report = converge(&mut lock, &trace, &index, &root).unwrap();
+    let stable_report = converge(&mut lock, &trace, &index, root).unwrap();
     assert_eq!(stable_report.status, ConvergenceStatus::Stable);
     assert!(
         stable_report.added_providers.is_empty(),
@@ -267,7 +267,6 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
         stable_report.environment_fingerprint,
         report.environment_fingerprint
     );
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -286,7 +285,8 @@ fn trace_convergence_finds_fonts_by_folded_filename_and_by_family() {
             "Lato-Regular.ttf",
         ),
     ] {
-        let (root, index, mut lock) = convergence_fixture();
+        let (temporary, index, mut lock) = convergence_fixture();
+        let root = temporary.path();
         let mut trace = InputTrace {
             schema: TRACE_SCHEMA.to_string(),
             producer: Some("fontspec".to_string()),
@@ -301,7 +301,7 @@ fn trace_convergence_finds_fonts_by_folded_filename_and_by_family() {
             }],
         };
 
-        let report = converge(&mut lock, &trace, &index, &root).unwrap();
+        let report = converge(&mut lock, &trace, &index, root).unwrap();
         assert_eq!(report.status, ConvergenceStatus::Changed, "{requested}");
         assert_eq!(report.added_providers, [provider]);
         let added = lock
@@ -312,17 +312,17 @@ fn trace_convergence_finds_fonts_by_folded_filename_and_by_family() {
         assert_eq!(added.runtime_requests, [runtime_request]);
 
         trace.environment_fingerprint = Some(report.environment_fingerprint);
-        let stable = converge(&mut lock, &trace, &index, &root).unwrap();
+        let stable = converge(&mut lock, &trace, &index, root).unwrap();
         assert_eq!(stable.status, ConvergenceStatus::Stable, "{requested}");
         assert_eq!(stable.matched[0].requested, requested);
         assert_eq!(stable.matched[0].owner, provider);
-        let _ = fs::remove_dir_all(root);
     }
 }
 
 #[test]
 fn unresolved_trace_convergence_does_not_partially_change_the_lock() {
-    let (root, index, mut lock) = convergence_fixture();
+    let (temporary, index, mut lock) = convergence_fixture();
+    let root = temporary.path();
     let before = serde_json::to_vec(&lock).unwrap();
     let trace = InputTrace {
         schema: TRACE_SCHEMA.to_string(),
@@ -344,7 +344,7 @@ fn unresolved_trace_convergence_does_not_partially_change_the_lock() {
         ],
     };
 
-    let report = converge(&mut lock, &trace, &index, &root).unwrap();
+    let report = converge(&mut lock, &trace, &index, root).unwrap();
     assert_eq!(report.status, ConvergenceStatus::Unresolved);
     assert!(
         report.added_providers.is_empty(),
@@ -357,12 +357,12 @@ fn unresolved_trace_convergence_does_not_partially_change_the_lock() {
         ConvergenceUnresolvedReason::NoProvider
     );
     assert_eq!(serde_json::to_vec(&lock).unwrap(), before);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
 fn trace_convergence_rejects_different_registry_metadata() {
-    let (root, _index, mut lock) = convergence_fixture();
+    let (temporary, _index, mut lock) = convergence_fixture();
+    let root = temporary.path();
     let changed_metadata = concat!(
         "name alpha\n",
         "category Package\n",
@@ -390,8 +390,7 @@ fn trace_convergence_rejects_different_registry_metadata() {
         }],
     };
 
-    let error = converge(&mut lock, &trace, &changed, &root).unwrap_err();
+    let error = converge(&mut lock, &trace, &changed, root).unwrap_err();
     assert!(error.to_string().contains("does not match"));
     assert_eq!(serde_json::to_vec(&lock).unwrap(), before);
-    let _ = fs::remove_dir_all(root);
 }

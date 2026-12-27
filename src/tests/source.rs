@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::tests::{make_test_tree_writable, temporary_test_root};
 use crate::{
     BibliographyKind, LinkMode, MemorySourceTree, TlpdbIndex, VirtualPath, install_locked,
     read_lock, resolve, scan_project_at, scan_project_at_with_roots, scan_source,
@@ -13,7 +12,8 @@ use crate::{
 fn installs_the_golden_exact_lock_from_a_preseeded_store() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v1");
     let lock = read_lock(&fixture_root.join("lock-exact.json")).unwrap();
-    let root = temporary_test_root("golden-install");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let store = root.join("store");
     let out = root.join("texmf");
     let bytes = include_bytes!("../../tests/golden/v1/foo.sty");
@@ -28,8 +28,6 @@ fn installs_the_golden_exact_lock_from_a_preseeded_store() {
     let installed = out.join("tex/latex/foo/foo.sty");
     assert_eq!(fs::read(&installed).unwrap(), bytes);
     assert!(fs::metadata(installed).unwrap().permissions().readonly());
-    make_test_tree_writable(&root);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -82,7 +80,8 @@ fn nested_editor_entrypoint_can_include_within_project_root() {
 
 #[test]
 fn explicit_filesystem_project_root_preserves_nested_lock_paths() {
-    let root = temporary_test_root("nested-filesystem");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let entry = root.join("paper/main.tex");
     let shared = root.join("shared/preamble.tex");
     fs::create_dir_all(entry.parent().unwrap()).unwrap();
@@ -94,8 +93,7 @@ fn explicit_filesystem_project_root_preserves_nested_lock_paths() {
     .unwrap();
     fs::write(&shared, b"\\usepackage{amsmath}").unwrap();
 
-    let lock = scan_project_at(&root, Path::new("paper/main.tex")).unwrap();
-    fs::remove_dir_all(&root).unwrap();
+    let lock = scan_project_at(root, Path::new("paper/main.tex")).unwrap();
 
     assert_eq!(lock.root, "paper/main.tex");
     assert_eq!(
@@ -113,7 +111,8 @@ fn explicit_filesystem_project_root_preserves_nested_lock_paths() {
 
 #[test]
 fn explicit_input_roots_resolve_recursive_project_owned_styles() {
-    let root = temporary_test_root("input-roots");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     fs::create_dir_all(root.join("vendor/natbib/styles")).unwrap();
     fs::write(
         root.join("main.tex"),
@@ -123,12 +122,11 @@ fn explicit_input_roots_resolve_recursive_project_owned_styles() {
     fs::write(root.join("vendor/natbib/styles/natbib.bst"), b"ENTRY{}{}{}").unwrap();
 
     let lock = scan_project_at_with_roots(
-        &root,
+        root,
         Path::new("main.tex"),
         &[PathBuf::from("vendor/natbib")],
     )
     .unwrap();
-    fs::remove_dir_all(&root).unwrap();
 
     assert_eq!(lock.packages[0].resolved_path, None);
     assert_eq!(
@@ -300,11 +298,11 @@ fn project_files_are_found_ignoring_ascii_case_after_an_exact_miss() {
     assert!(!sources.contains(&"Chapters/outro.tex"));
 
     // The filesystem tree behaves the same.
-    let root = temporary_test_root("case-folded-source");
-    fs::create_dir_all(&root).unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     fs::write(root.join("main.tex"), r"\usepackage{ACL2023}").unwrap();
     fs::write(root.join("acl2023.sty"), "").unwrap();
-    let lock = scan_project_at(&root, root.join("main.tex")).unwrap();
+    let lock = scan_project_at(root, root.join("main.tex")).unwrap();
     // A case-insensitive disk (macOS, Windows) already finds it exactly, under
     // the requested spelling.
     let resolved = lock
@@ -313,5 +311,4 @@ fn project_files_are_found_ignoring_ascii_case_after_an_exact_miss() {
         .find(|package| package.name == "ACL2023")
         .and_then(|package| package.resolved_path.clone());
     assert!(resolved.is_some_and(|path| path.eq_ignore_ascii_case("acl2023.sty")));
-    fs::remove_dir_all(root).unwrap();
 }

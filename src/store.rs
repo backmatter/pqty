@@ -459,7 +459,7 @@ mod tests {
     use crate::store::{
         MetadataCachePolicy, PackageByteSource, RegistryRequest, fetch_tlpdb, provider_bytes,
     };
-    use crate::tests::{make_test_writable, scan_main, temporary_test_root};
+    use crate::tests::{make_test_writable, scan_main};
     use crate::{DEFAULT_TLNET, MAX_ARCHIVE_ENTRY_BYTES};
     use sha2::{Digest as _, Sha256};
     use std::fs;
@@ -533,10 +533,10 @@ mod tests {
     #[test]
     fn immutable_and_offline_registry_cache_reuse_verifies_content() {
         let body = b"name 00texlive.config\ncategory TLCore\ndepend release/2026\n";
-        let root = temporary_test_root("registry-cache");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let url = "https://example.invalid/tlpkg/texlive.tlpdb";
-        fs::create_dir_all(&root).unwrap();
-        let (cache_path, metadata_path) = registry_cache_paths(url, &root);
+        let (cache_path, metadata_path) = registry_cache_paths(url, root);
         publish_tlpdb_cache(
             url,
             &cache_path,
@@ -548,11 +548,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            fetch_tlpdb(url, &root, MetadataCachePolicy::Immutable, false).unwrap(),
+            fetch_tlpdb(url, root, MetadataCachePolicy::Immutable, false).unwrap(),
             cache_path
         );
         assert_eq!(
-            fetch_tlpdb(url, &root, MetadataCachePolicy::Offline, false).unwrap(),
+            fetch_tlpdb(url, root, MetadataCachePolicy::Offline, false).unwrap(),
             cache_path
         );
         let metadata = read_registry_cache_metadata(&metadata_path)
@@ -562,17 +562,17 @@ mod tests {
 
         fs::write(&cache_path, b"corrupt").unwrap();
         assert!(
-            fetch_tlpdb(url, &root, MetadataCachePolicy::Offline, false)
+            fetch_tlpdb(url, root, MetadataCachePolicy::Offline, false)
                 .unwrap_err()
                 .to_string()
                 .contains("inconsistent")
         );
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn offline_registry_cache_miss_is_clear() {
-        let root = temporary_test_root("registry-cache-miss");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("absent");
         let error = fetch_tlpdb(
             "https://example.invalid/tlpkg/texlive.tlpdb",
             &root,
@@ -591,7 +591,8 @@ mod tests {
     fn remote_streams_verify_the_container_and_complete_file_set_before_provider_publication() {
         use crate::{TlpdbIndex, hydrate_lock, resolve};
         use sha2::Sha512;
-        let root = temporary_test_root("remote-stream");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let cache = root.join("cache");
         fs::create_dir_all(&cache).unwrap();
         let runfile = "tex/latex/demo/demo.sty";
@@ -664,8 +665,6 @@ mod tests {
                 .to_string_lossy()
                 .contains("expanded")
         }));
-        crate::tests::make_test_tree_writable(&root);
-        fs::remove_dir_all(root).unwrap();
     }
 
     /// Leave every file below `root` the way a power loss can leave content that
@@ -694,7 +693,8 @@ mod tests {
         use crate::{TlpdbIndex, hydrate_lock, resolve};
         use sha2::Sha512;
         use std::fmt::Write as _;
-        let root = temporary_test_root("power-loss");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let cache = root.join("cache");
         fs::create_dir_all(&cache).unwrap();
         let packages = [
@@ -753,8 +753,6 @@ mod tests {
             }
             assert_eq!(hydrate(lock), expected);
         }
-        crate::tests::make_test_tree_writable(&root);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -814,12 +812,13 @@ mod tests {
 
     #[test]
     fn local_registry_materialization_records_only_installed_runfiles() {
-        let root = temporary_test_root("local-subset");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let installed = root.join("texmf-dist/tex/latex/example/example.sty");
         fs::create_dir_all(installed.parent().expect("installed file parent"))
             .expect("installed file directory");
         fs::write(&installed, b"installed").expect("installed runfile");
-        let source = PackageByteSource::local_texlive(&root);
+        let source = PackageByteSource::local_texlive(root);
 
         let files = provider_bytes(
             &source,
@@ -840,7 +839,6 @@ mod tests {
                 b"installed".to_vec()
             )]
         );
-        fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
@@ -945,7 +943,8 @@ mod tests {
 
     #[test]
     fn concurrent_store_publication_accepts_identical_winner() {
-        let root = temporary_test_root("store-publication");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("store");
         let content = Arc::new(b"shared immutable content".to_vec());
         let digest = hex::encode(Sha256::digest(content.as_slice()));
         let path = root.join(&digest[..2]).join(&digest);
@@ -977,13 +976,12 @@ mod tests {
                 .to_string_lossy()
                 .contains("pqty-object")
         }));
-        make_test_writable(&path);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn concurrent_manifest_publication_rejects_conflicts_without_overwrite() {
-        let root = temporary_test_root("manifest-publication");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("store");
         let first = StoredPackageManifest {
             schema: STORE_PACKAGE_SCHEMA.to_string(),
             files: vec![StoredFile {
@@ -1026,8 +1024,6 @@ mod tests {
             read_store_manifest(&path).unwrap().files[0].tds_path,
             "tex/latex/foo/foo.sty"
         );
-        make_test_writable(&path);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
