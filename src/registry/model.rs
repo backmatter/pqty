@@ -125,7 +125,7 @@ pub(crate) fn basename(path: &str) -> &str {
 
 /// Whether a normalized TDS path answers a request, which is either a whole
 /// path or only a file name.
-pub(super) fn matches_request(path: &str, request: &str) -> bool {
+pub(crate) fn matches_request(path: &str, request: &str) -> bool {
     if request.contains('/') {
         path == request
     } else {
