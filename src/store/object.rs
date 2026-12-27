@@ -663,21 +663,6 @@ pub(super) fn store_reader(
     })
 }
 
-#[cfg(test)]
-pub(super) fn ensure_store_object(
-    store_dir: &Path,
-    store_path: &Path,
-    bytes: &[u8],
-    expected: &str,
-) -> Result<bool, PqtyError> {
-    if store_path != store_dir.join(&expected[..2]).join(expected) {
-        return Err(PqtyError::Usage(
-            "store path does not match digest".to_owned(),
-        ));
-    }
-    Ok(store_reader(store_dir, &mut &*bytes, Some(expected))?.created)
-}
-
 pub(super) fn quarantine_store_entry(
     store_dir: &Path,
     path: &Path,
