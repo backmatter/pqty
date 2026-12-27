@@ -51,6 +51,10 @@
             "output"
           ]
         },
+        "optional": {
+          "description": "The renderer works without this file and has only looked for it.",
+          "type": "boolean"
+        },
         "kind": {
           "enum": [
             "tex",

@@ -31,6 +31,7 @@ See [runtime convergence](convergence.md) for the fixed-point workflow.
 | `inputs[].resolved` | Optional package-relative TDS path. |
 | `inputs[].scope` | `package`, `project`, `engine`, or `output`. |
 | `inputs[].kind` | Optional resource category. |
+| `inputs[].optional` | `true` if the renderer has only looked for the file and works without it. |
 
 For package inputs, adapters should emit a path such as
 `tex/latex/foo/foo.sty`, not a host-absolute path. A leading `texmf-dist/` is

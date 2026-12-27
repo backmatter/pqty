@@ -232,6 +232,7 @@ fn stable_duplicate_basename_is_ambiguous_but_exact_path_is_not() {
         resolved: Some("tex/latex/arabtex/afoot.sty".to_string()),
         scope: TraceScope::Package,
         kind: Some(ResourceKind::Tex),
+        optional: false,
     };
     let (_, request, providers) = trace_provider_candidates(&index, &input).unwrap();
     assert_eq!(request, "afoot.sty");

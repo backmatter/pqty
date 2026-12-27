@@ -104,6 +104,10 @@
         "scope": {
           "$ref": "#/$defs/scope"
         },
+        "optional": {
+          "description": "The renderer works without this file and has only looked for it.",
+          "type": "boolean"
+        },
         "kind": {
           "$ref": "#/$defs/resource_kind"
         }
@@ -127,6 +131,10 @@
         },
         "scope": {
           "$ref": "#/$defs/scope"
+        },
+        "optional": {
+          "description": "The renderer works without this file and has only looked for it.",
+          "type": "boolean"
         },
         "kind": {
           "$ref": "#/$defs/resource_kind"

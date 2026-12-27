@@ -578,6 +578,11 @@ pub struct ObservedInput {
     /// Optional engine-neutral resource category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ResourceKind>,
+    /// Whether the renderer works without this file. It has only looked for
+    /// it, so a request without a provider does not keep the trace from
+    /// converging.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// Ownership boundary assigned to an observed renderer input.

@@ -451,6 +451,10 @@ pub(super) struct LockArgs {
     /// Lockfile output path.
     #[arg(short, long, default_value = "pqty.lock")]
     pub(super) output: PathBuf,
+    /// File with the names of all files that the engine brings itself, one per
+    /// line. The lock leaves out what the project requests of them.
+    #[arg(long, value_name = "FILE")]
+    pub(super) provided: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

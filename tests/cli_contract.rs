@@ -532,6 +532,59 @@ fn fixture_lock(root: &Path) -> serde_json::Value {
 }
 
 #[test]
+fn an_engine_that_brings_packages_only_locks_what_it_lacks() {
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    let provided = root.join("provided.txt");
+    fs::write(&provided, "article.cls\nfoo.sty\n").unwrap();
+    let (lock, store) = (root.join("pqty.lock"), root.join("store"));
+    let run = |arguments: &[&str], paths: &[(&str, &Path)]| {
+        let mut command = pqty(root);
+        command.args(arguments);
+        for (flag, path) in paths {
+            arg_path(&mut command, flag, path);
+        }
+        arg_path(&mut command, "--store", &store);
+        run_ok(&mut command)
+    };
+    let from: [(&str, &Path); 3] = [
+        ("--tlpdb", &tlpdb),
+        ("--output", &lock),
+        ("--provided", &provided),
+    ];
+    run(&["lock", "main.tex"], &from);
+    assert_eq!(fixture_lock(root)["closure"], serde_json::Value::Null);
+    run(
+        &["install"],
+        &[("--lock", &lock), ("--out", &root.join("texmf"))],
+    );
+
+    let trace = root.join("trace.json");
+    let input =
+        |name: &str| serde_json::json!({"requested": name, "scope": "package", "optional": true});
+    let content = serde_json::json!({
+        "schema": "pqty.trace/v1", "inputs": [input("baz.sty"), input("baz.cfg")],
+    });
+    fs::write(&trace, content.to_string()).unwrap();
+    validate_json_schema(
+        include_str!("../schemas/pqty.trace.schema.json"),
+        content.to_string().as_bytes(),
+    );
+    let report = run(
+        &["converge"],
+        &[("--lock", &lock), ("--trace", &trace), ("--tlpdb", &tlpdb)],
+    );
+    validate_json_schema(
+        include_str!("../schemas/pqty.convergence.schema.json"),
+        &report.stdout,
+    );
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["status"], "changed");
+    assert_eq!(report["added_providers"], serde_json::json!(["baz"]));
+    assert_eq!(report["unresolved"][0]["requested"], "baz.cfg");
+}
+
+#[test]
 fn local_refresh_repairs_a_legacy_closure_missing_declared_core_data() {
     let (temporary, tlpdb) = create_fixture();
     let root = temporary.path();

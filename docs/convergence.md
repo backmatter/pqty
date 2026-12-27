@@ -26,6 +26,13 @@ An unresolved item with reason `ambiguous-provider` includes the sorted
 in `resolved` whenever possible; exact paths disambiguate files whose basenames
 are shared by multiple TeX Live providers.
 
+TeX looks for many files that nobody has to have, such as `graphics.cfg`.
+Adapters report such a request as `optional`. It never makes the outcome
+`unresolved`: pqty adds the providers of the other inputs, and still lists the
+request in `unresolved`, so that the caller need not ask for it again. If
+several providers own it, one that is already locked wins, and otherwise the
+first by name.
+
 Font loaders may report a family or style name without a filename extension.
 Adapters represent that as `kind = "font-family"` with no `resolved` path.
 pqty case-folds only this explicitly typed name, finds concrete OTF, TTF, or TTC
