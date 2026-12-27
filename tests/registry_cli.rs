@@ -125,7 +125,7 @@ fn publish(registry: &Path) {
         (
             "2026-08-26",
             &new,
-            json!({"venue_2025.sty": ["venue@2025"]}),
+            json!({"venue_2025.sty": ["venue@2025"], "PhDThesis.cls": ["venue@2025"]}),
             // `json!` keeps object keys sorted, as the digest of a release needs.
             json!({"venue": {"1": {
                 "version": "2025",
@@ -310,7 +310,13 @@ fn packages_can_be_searched_and_inspected() {
     let registry = ["--registry", "../registry"];
     let run = |arguments: &[&str]| project.ok(&[&registry[..], arguments].concat()).0;
     assert!(run(&["search", "venue_2026"]).starts_with("venue 2026 (pqty add venue)"));
-    assert!(run(&["search", "venue_2025"]).contains("venue@2025 (older version)"));
+    for query in ["venue_2025", "PhDThesis", "phdthesis.cls"] {
+        let found = run(&["search", query]);
+        assert!(
+            found.contains("venue@2025 (older version)"),
+            "{query}: {found}"
+        );
+    }
     assert!(run(&["search", "the base"]).starts_with("base 1.0\n"));
     let error = project.fails(&["--registry", "../registry", "search", "absent"]);
     assert!(error.contains("no package matches absent"), "{error}");

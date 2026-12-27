@@ -152,7 +152,10 @@ pub(super) fn search(selection: &RegistrySelection, query: &str) -> Result<(), P
     let superseded = document
         .superseded
         .iter()
-        .filter(|(file, _)| file.to_lowercase() == query || stem(file) == query)
+        .filter(|(file, _)| {
+            let file = file.to_lowercase();
+            file == query || stem(&file) == query
+        })
         .flat_map(|(_, requests)| requests);
     let mut older = 0;
     for request in superseded {
