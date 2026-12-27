@@ -8,7 +8,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
 use crate::registry::{SigningKey, sign_root};
 use crate::store::{ArtifactCache, InspectedFile};
@@ -16,7 +15,8 @@ use crate::{
     Artifact, ArtifactFormat, DocumentReference, IndexPackage, OlderRelease, PackageHistory,
     PackageRegistry as _, PqtyError, REGISTRY_PACKAGE_SCHEMA, REGISTRY_ROOT_SCHEMA,
     REGISTRY_SNAPSHOT_SCHEMA, RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin,
-    SnapshotReference, TlpdbIndex, atomic_write, normalize_runfile, temporary_file,
+    SnapshotReference, TlpdbIndex, digest_bytes, json_document, normalize_runfile, temporary_file,
+    write_creating_parent,
 };
 
 const MAX_DOCUMENT_BYTES: u64 = 256 * 1024 * 1024;
@@ -165,14 +165,14 @@ fn check_continuation(
     snapshot: &str,
 ) -> Result<(), PqtyError> {
     if root.id != id {
-        return Err(usage(format!(
+        return Err(PqtyError::usage(format!(
             "{} belongs to registry {}, not {id}",
             output.display(),
             root.id
         )));
     }
     if !root.snapshots.contains_key(snapshot) && snapshot < root.latest.as_str() {
-        return Err(usage(format!(
+        return Err(PqtyError::usage(format!(
             "snapshot {snapshot} is older than the published {}",
             root.latest
         )));
@@ -243,10 +243,10 @@ pub(crate) fn build(
     let bytes = serde_json::to_vec(&document)?;
     let community_bytes = serde_json::to_vec(&document.community())?;
     let reference = SnapshotReference {
-        digest: sha256(&bytes),
+        digest: digest_bytes(&bytes),
         size: bytes.len() as u64,
         community: DocumentReference {
-            digest: sha256(&community_bytes),
+            digest: digest_bytes(&community_bytes),
             size: community_bytes.len() as u64,
         },
     };
@@ -254,7 +254,7 @@ pub(crate) fn build(
         .as_ref()
         .and_then(|root| root.snapshots.get(snapshot));
     if published.is_some_and(|published| *published != reference) {
-        return Err(usage(format!(
+        return Err(PqtyError::usage(format!(
             "snapshot {snapshot} is already published with different content; publish a new date"
         )));
     }
@@ -280,11 +280,11 @@ pub(crate) fn build(
     write_histories(output, &changed)?;
     if !republished {
         let snapshots = output.join("snapshots");
-        write(
+        write_creating_parent(
             &snapshots.join(format!("{snapshot}.json.gz")),
             &gzip(&bytes)?,
         )?;
-        write(
+        write_creating_parent(
             &snapshots.join(format!("{snapshot}.community.json.gz")),
             &gzip(&community_bytes)?,
         )?;
@@ -358,9 +358,7 @@ fn write_root(
     root.snapshots.insert(snapshot.to_string(), reference);
     root.latest = root.latest.max(snapshot.to_string());
     root.validate()?;
-    let mut bytes = serde_json::to_vec_pretty(&root)?;
-    bytes.push(b'\n');
-    write(&output.join("registry.json"), &bytes)
+    write_creating_parent(&output.join("registry.json"), &json_document(&root)?)
 }
 
 /// Whether `document` says the same as an already published snapshot, whatever
@@ -372,19 +370,16 @@ fn same_snapshot(
 ) -> Result<bool, PqtyError> {
     let mut document = document.clone();
     document.snapshot = published.to_string();
-    Ok(sha256(&serde_json::to_vec(&document)?) == reference.digest)
+    Ok(digest_bytes(&serde_json::to_vec(&document)?) == reference.digest)
 }
 
 /// Sign the entry point of a published registry directory.
 pub(crate) fn sign(output: &Path, key: &SigningKey, now: u64) -> Result<(), PqtyError> {
-    let root = read_root(output)?
-        .ok_or_else(|| usage(format!("no registry is published in {}", output.display())))?;
+    let root = read_root(output)?.ok_or_else(|| {
+        PqtyError::usage(format!("no registry is published in {}", output.display()))
+    })?;
     let bytes = sign_root(root, std::slice::from_ref(key), now)?;
-    write(&output.join("registry.json"), &bytes)
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+    write_creating_parent(&output.join("registry.json"), &bytes)
 }
 
 /// Build with the dated TeX Live database that `registry.toml` pins.
@@ -399,7 +394,7 @@ pub(crate) fn build_from_archive(
     let path = crate::fetch_cached_tlpdb(&request)?;
     let index = TlpdbIndex::load(&path)?;
     crate::validate_tlpdb_digest(&index, &texlive.sha256)?;
-    let text = fs::read_to_string(&path).map_err(|source| io_error(&path, source))?;
+    let text = fs::read_to_string(&path).map_err(PqtyError::io(&path))?;
     build(
         source,
         output,
@@ -415,8 +410,9 @@ pub(crate) fn build_from_archive(
 
 /// Verify every document of a published registry directory.
 pub(crate) fn check(output: &Path) -> Result<BuildReport, PqtyError> {
-    let root = read_root(output)?
-        .ok_or_else(|| usage(format!("no registry is published in {}", output.display())))?;
+    let root = read_root(output)?.ok_or_else(|| {
+        PqtyError::usage(format!("no registry is published in {}", output.display()))
+    })?;
     let histories = read_histories(output)?;
     let mut known = BTreeMap::new();
     for (name, history) in &histories {
@@ -429,16 +425,18 @@ pub(crate) fn check(output: &Path) -> Result<BuildReport, PqtyError> {
     for (id, reference) in &root.snapshots {
         let read = |name: String, digest: &str, size: u64| {
             let path = output.join("snapshots").join(name);
-            let file = fs::File::open(&path).map_err(|source| io_error(&path, source))?;
+            let file = fs::File::open(&path).map_err(PqtyError::io(&path))?;
             let bytes = crate::read_bounded(
                 flate2::read::GzDecoder::new(file),
                 MAX_DOCUMENT_BYTES,
                 &path.display().to_string(),
             )?;
-            if sha256(&bytes) == digest && bytes.len() as u64 == size {
+            if digest_bytes(&bytes) == digest && bytes.len() as u64 == size {
                 Ok(bytes)
             } else {
-                Err(usage(format!("snapshot {id} does not match registry.json")))
+                Err(PqtyError::usage(format!(
+                    "snapshot {id} does not match registry.json"
+                )))
             }
         };
         let bytes = read(format!("{id}.json.gz"), &reference.digest, reference.size)?;
@@ -449,14 +447,14 @@ pub(crate) fn check(output: &Path) -> Result<BuildReport, PqtyError> {
         )?;
         let document: RegistrySnapshot = serde_json::from_slice(&bytes)?;
         if community != serde_json::to_vec(&document.community())? {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "the two documents of snapshot {id} disagree"
             )));
         }
         for (name, releases) in &document.older {
             for (sequence, release) in releases {
                 if known.get(&(name.as_str(), *sequence)) != Some(&release.digest) {
-                    return Err(usage(format!(
+                    return Err(PqtyError::usage(format!(
                         "snapshot {id} and the release history of {name} disagree"
                     )));
                 }
@@ -465,7 +463,7 @@ pub(crate) fn check(output: &Path) -> Result<BuildReport, PqtyError> {
         document.validate()?;
         for (name, release) in &document.packages {
             if known.get(&(name.as_str(), release.sequence)) != Some(&release.digest()?) {
-                return Err(usage(format!(
+                return Err(PqtyError::usage(format!(
                     "snapshot {id} and the release history of {name} disagree"
                 )));
             }
@@ -476,7 +474,9 @@ pub(crate) fn check(output: &Path) -> Result<BuildReport, PqtyError> {
                 .filter(|url| !url.contains("://"))
             {
                 if !output.join(url).is_file() {
-                    return Err(usage(format!("snapshot {id} names a missing file {url}")));
+                    return Err(PqtyError::usage(format!(
+                        "snapshot {id} names a missing file {url}"
+                    )));
                 }
             }
         }
@@ -531,7 +531,7 @@ fn import_texlive(
             .collect::<BTreeSet<_>>();
         let (Some(checksum), Some(size)) = (&package.container_checksum, package.container_size)
         else {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "TeX Live package {name} has no container checksum; import a tlnet database"
             )));
         };
@@ -584,7 +584,7 @@ fn import_texlive(
             .values()
             .all(|release: &Release| release.description.is_empty())
     {
-        return Err(usage(
+        return Err(PqtyError::usage(
             "the TeX Live database has no package descriptions; import another day",
         ));
     }
@@ -646,12 +646,12 @@ fn read_community(
             .unwrap_or_default()
             .to_string();
         if !valid_new_name(&name) {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "package name {name} must use lowercase letters, digits and hyphens"
             )));
         }
         if let Some(owner) = reserved.get(&comparable_name(&name)) {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "package name {name} is reserved for the CTAN package {owner}"
             )));
         }
@@ -660,7 +660,7 @@ fn read_community(
             versions.push(read_toml::<PackageSource>(&path)?);
         }
         if versions.is_empty() {
-            return Err(usage(format!("package {name} has no releases")));
+            return Err(PqtyError::usage(format!("package {name} has no releases")));
         }
         versions.sort_by(|left, right| {
             (&left.released, &left.version, left.revision).cmp(&(
@@ -691,7 +691,7 @@ fn reserved_names(
         .collect::<BTreeMap<_, _>>();
     let path = source.join("reserved-names.txt");
     if path.is_file() {
-        let text = fs::read_to_string(&path).map_err(|source| io_error(&path, source))?;
+        let text = fs::read_to_string(&path).map_err(PqtyError::io(&path))?;
         reserved.extend(
             text.lines()
                 .map(str::trim)
@@ -722,7 +722,7 @@ fn community_release(
     cache: &ArtifactCache,
 ) -> Result<(Release, Vec<InspectedFile>), PqtyError> {
     if source.redistributable && source.license == "unknown" {
-        return Err(usage(format!(
+        return Err(PqtyError::usage(format!(
             "{name} {} cannot be `redistributable` while its license is unknown",
             source.version
         )));
@@ -737,7 +737,9 @@ fn community_release(
                 FileSource::Explicit { from, to } => (from, to.clone()),
             };
             if !files.insert(to.clone()) || members.insert(to.clone(), from.clone()).is_some() {
-                return Err(usage(format!("package {name} installs {to} twice")));
+                return Err(PqtyError::usage(format!(
+                    "package {name} installs {to} twice"
+                )));
             }
         }
         if let Some(url) = artifact
@@ -745,7 +747,9 @@ fn community_release(
             .iter()
             .find(|url| !url.starts_with("https://"))
         {
-            return Err(usage(format!("package {name} must use HTTPS, not {url}")));
+            return Err(PqtyError::usage(format!(
+                "package {name} must use HTTPS, not {url}"
+            )));
         }
         artifacts.push(Artifact {
             urls: artifact.urls.clone(),
@@ -801,7 +805,7 @@ fn conventional_path(name: &str, member: &str) -> Result<String, PqtyError> {
         Some("bst") => "bibtex/bst",
         Some("bib") => "bibtex/bib",
         _ => {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "package {name} must say where {member} is installed, with `from` and `to`"
             )));
         }
@@ -825,7 +829,7 @@ fn check_filenames(
         if let Some(owner) = owner
             && !source.replaces.iter().any(|replaced| replaced == file)
         {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "{name} {} ships {file}, which belongs to {owner}; leave it out, or list it in `replaces` if it is a deliberate fork",
                 source.version
             )));
@@ -879,7 +883,7 @@ fn append_texlive(
         .or_insert_with(|| empty_history(name));
     match history.releases.last() {
         Some(last) if last.origin != ReleaseOrigin::Texlive => {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "TeX Live now ships {name}, which this registry already publishes"
             )));
         }
@@ -919,7 +923,7 @@ fn append_community(
     let sequence = match published_revision(history, source) {
         Some(existing) if same_content(existing, &release) => existing.sequence,
         Some(_) => {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "{name} {} is already published with different content; add a file with `revision = {}`",
                 source.version,
                 published + 1
@@ -930,7 +934,7 @@ fn append_community(
             history.releases.len() as u64
         }
         None => {
-            return Err(usage(format!(
+            return Err(PqtyError::usage(format!(
                 "{name} {} must use `revision = {}`",
                 source.version,
                 published + 1
@@ -1066,7 +1070,7 @@ fn read_root(output: &Path) -> Result<Option<RegistryRoot>, PqtyError> {
     if !path.is_file() {
         return Ok(None);
     }
-    let bytes = fs::read(&path).map_err(|source| io_error(&path, source))?;
+    let bytes = fs::read(&path).map_err(PqtyError::io(&path))?;
     crate::registry::read_local_root(&bytes).map(Some)
 }
 
@@ -1085,7 +1089,7 @@ fn read_histories(output: &Path) -> Result<BTreeMap<String, PackageHistory>, Pqt
         .map(|path| {
             let history: PackageHistory = read_json(&path)?;
             if path.file_stem().and_then(|stem| stem.to_str()) != Some(history.name.as_str()) {
-                return Err(usage(format!(
+                return Err(PqtyError::usage(format!(
                     "{} describes package {}",
                     path.display(),
                     history.name
@@ -1101,26 +1105,26 @@ fn read_histories(output: &Path) -> Result<BTreeMap<String, PackageHistory>, Pqt
 /// and `check` detects a history that a power failure damaged.
 fn write_histories(output: &Path, histories: &[&PackageHistory]) -> Result<(), PqtyError> {
     let directory = output.join("packages");
-    fs::create_dir_all(&directory).map_err(|source| io_error(&directory, source))?;
+    fs::create_dir_all(&directory).map_err(PqtyError::io(&directory))?;
     for history in histories {
         let path = directory.join(format!("{}.json", history.name));
         let mut file = temporary_file(&path, "publish")?;
         file.write_all(&serde_json::to_vec(history)?)
-            .map_err(|source| io_error(&path, source))?;
+            .map_err(PqtyError::io(&path))?;
         file.persist(&path)
-            .map_err(|error| io_error(&path, error.error))?;
+            .map_err(|error| PqtyError::io(&path)(error.error))?;
     }
     Ok(())
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, PqtyError> {
-    let file = fs::File::open(path).map_err(|source| io_error(path, source))?;
+    let file = fs::File::open(path).map_err(PqtyError::io(path))?;
     let bytes = crate::read_bounded(file, MAX_DOCUMENT_BYTES, &path.display().to_string())?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, PqtyError> {
-    let text = fs::read_to_string(path).map_err(|source| io_error(path, source))?;
+    let text = fs::read_to_string(path).map_err(PqtyError::io(path))?;
     toml::from_str(&text).map_err(|source| PqtyError::Toml {
         path: path.to_path_buf(),
         source: Box::new(source),
@@ -1134,7 +1138,7 @@ fn sorted_entries(directory: &Path) -> Result<Vec<PathBuf>, PqtyError> {
                 .map(|entry| entry.map(|entry| entry.path()))
                 .collect::<Result<Vec<_>, _>>()
         })
-        .map_err(|source| io_error(directory, source))?;
+        .map_err(PqtyError::io(directory))?;
     entries.sort();
     Ok(entries)
 }
@@ -1144,30 +1148,14 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>, PqtyError> {
     encoder
         .write_all(bytes)
         .and_then(|()| encoder.finish())
-        .map_err(|source| io_error(Path::new("<snapshot>"), source))
-}
-
-fn write(path: &Path, bytes: &[u8]) -> Result<(), PqtyError> {
-    create_parent(path)?;
-    atomic_write(path, bytes)
+        .map_err(PqtyError::io(Path::new("<snapshot>")))
 }
 
 fn create_parent(path: &Path) -> Result<(), PqtyError> {
     let parent = crate::usable_parent(path);
-    fs::create_dir_all(parent).map_err(|source| io_error(parent, source))
+    fs::create_dir_all(parent).map_err(PqtyError::io(parent))
 }
 
 fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
-}
-
-fn io_error(path: &Path, source: std::io::Error) -> PqtyError {
-    PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
-fn usage(message: impl Into<String>) -> PqtyError {
-    PqtyError::Usage(message.into())
 }

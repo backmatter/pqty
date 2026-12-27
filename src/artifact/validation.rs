@@ -293,10 +293,7 @@ fn validate_provider_records<'a>(
             )));
         }
         if let Some(checksum) = entry.source.container_checksum.as_deref()
-            && (checksum.len() != 128
-                || !checksum
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            && !lowercase_hex(checksum, 128)
         {
             return Err(PqtyError::Usage(format!(
                 "provider {} has invalid SHA-512 container checksum",
@@ -706,16 +703,21 @@ pub(crate) fn invalid_artifact_text(value: &str) -> bool {
 }
 
 fn validate_sha256_colon(value: &str, label: &str) -> Result<(), PqtyError> {
-    let digest = value.strip_prefix("sha256:").unwrap_or_default();
-    if digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if value
+        .strip_prefix("sha256:")
+        .is_some_and(|digest| lowercase_hex(digest, 64))
     {
         Ok(())
     } else {
         Err(PqtyError::Usage(format!("invalid {label}: {value}")))
     }
+}
+
+pub(crate) fn lowercase_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn validate_portable_path(value: &str, label: &str) -> Result<(), PqtyError> {

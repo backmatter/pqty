@@ -117,8 +117,9 @@ pub use artifact::{
 };
 pub(crate) use artifact::{
     atomic_write, closure_by_provider, fail_on_unresolved_packages, font_filename_is_case_folded,
-    invalid_artifact_text, normalize_trace_path, resource_kind, unique_sibling, usable_parent,
-    validate_provider_identifier, validate_tds_path,
+    invalid_artifact_text, json_document, lowercase_hex, normalize_trace_path, resource_kind,
+    unique_sibling, usable_parent, validate_provider_identifier, validate_tds_path,
+    write_creating_parent,
 };
 
 mod path;
@@ -129,15 +130,13 @@ mod progress;
 mod source;
 #[cfg(test)]
 pub(crate) use source::clean_relative_name;
-#[cfg(test)]
-use source::digest_bytes;
 pub use source::{
     FileSystemSourceTree, MemorySourceTree, scan_project, scan_project_at,
     scan_project_at_with_roots, scan_source,
 };
 pub(crate) use source::{
-    ParsedCommand, beamer_theme_prefix, canonical_or_original, print_explanation, print_tree,
-    print_why, scan_cli_project, scan_commands, split_names,
+    ParsedCommand, beamer_theme_prefix, canonical_or_original, digest_bytes, print_explanation,
+    print_tree, print_why, scan_cli_project, scan_commands, split_names,
 };
 
 mod registry;
