@@ -1,4 +1,4 @@
-use crate::registry::expand_dependencies;
+use crate::registry::{basename, expand_dependencies, matches_request};
 use crate::source::{font_name, library_files};
 use crate::store::install::stored_file_digest;
 use crate::store::object::{
@@ -77,14 +77,11 @@ pub fn hydrate_lock(
                 )));
             }
             for request in &entry.runtime_requests {
-                if !materialized.files.iter().any(|file| {
-                    file.tds_path == *request
-                        || (!request.contains('/')
-                            && Path::new(&file.tds_path)
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                == Some(request))
-                }) {
+                if !materialized
+                    .files
+                    .iter()
+                    .any(|file| matches_request(&file.tds_path, request))
+                {
                     return Err(PqtyError::Usage(format!(
                         "provider {} is missing requested runtime file {request}",
                         entry.provider
@@ -191,7 +188,7 @@ fn reject_shadowed_files(lock: &LockFile, index: &impl PackageRegistry) -> Resul
                 crate::ResourceKind::Tex | crate::ResourceKind::Bibliography
             )
         }) {
-            let name = file.tds_path.rsplit('/').next().unwrap_or_default();
+            let name = basename(&file.tds_path);
             match owners.get(name) {
                 Some(owner) if community(owner) && *owner != entry.provider => {
                     return Err(PqtyError::Usage(format!(
@@ -275,15 +272,10 @@ impl RuntimeFileIndex {
                     reason,
                 })?;
             for file in manifest.files {
-                if let Some(name) = Path::new(&file.tds_path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                {
-                    self.by_name
-                        .entry(name.to_owned())
-                        .or_default()
-                        .push((entry.provider.clone(), file.tds_path.clone()));
-                }
+                self.by_name
+                    .entry(basename(&file.tds_path).to_owned())
+                    .or_default()
+                    .push((entry.provider.clone(), file.tds_path.clone()));
                 self.by_path
                     .insert(file.tds_path, (entry.provider.clone(), file.digest));
             }
