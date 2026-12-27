@@ -145,6 +145,8 @@ fn remote_selector_accepts_only_latest_or_real_iso_dates() {
         "2024-00-01",
         "2024-04-31",
         "2024-1-01",
+        "2026-+1-01",
+        "+026-01-01",
     ] {
         assert!(invalid.parse::<RemoteSelector>().is_err(), "{invalid}");
     }
