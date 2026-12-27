@@ -845,6 +845,34 @@ fn a_local_database_can_be_queried_and_mirrored() {
 }
 
 #[test]
+fn a_local_database_replaces_the_registry_of_the_configuration() {
+    let (temporary, tlpdb) = create_fixture();
+    let root = temporary.path();
+    for registry in [
+        "remote = \"latest\"",
+        "remote = \"2026-07-26\"",
+        "url = \"https://example.invalid/tlnet/tlpkg/texlive.tlpdb\"",
+    ] {
+        fs::write(root.join("pqty.toml"), format!("[registry]\n{registry}\n")).unwrap();
+        for arguments in [
+            &["lock", "main.tex", "--store", "store"][..],
+            &["package", "--provider", "foo", "--store", "store"],
+            &["mirror", "--store", "store", "--output", "mirror"],
+            &["registry"],
+        ] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_pqty"));
+            command
+                .current_dir(root)
+                .env("XDG_CACHE_HOME", root.join("cache"))
+                .arg("--offline")
+                .args(arguments);
+            arg_path(&mut command, "--tlpdb", &tlpdb);
+            run_ok(&mut command);
+        }
+    }
+}
+
+#[test]
 fn local_refresh_keeps_package_requests_no_provider_ships() {
     // An edit refreshes the lock in place; a request no provider ships must
     // stay recorded, or the refreshed lock fails validation (arXiv 2312.00752).
