@@ -15,7 +15,7 @@ pub(crate) fn temporary_test_root(label: &str) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn make_test_writable(path: &Path) {
+pub(crate) fn make_test_writable(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
     let metadata = fs::metadata(path).unwrap();
     let mut permissions = metadata.permissions();
@@ -28,7 +28,7 @@ fn make_test_writable(path: &Path) {
     clippy::permissions_set_readonly_false,
     reason = "this Windows-only test helper must clear FILE_ATTRIBUTE_READONLY during cleanup"
 )]
-fn make_test_writable(path: &Path) {
+pub(crate) fn make_test_writable(path: &Path) {
     let mut permissions = fs::metadata(path).unwrap().permissions();
     permissions.set_readonly(false);
     fs::set_permissions(path, permissions).unwrap();

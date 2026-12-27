@@ -16,8 +16,10 @@ pub use model::{
 pub use validation::{validate_lock, validate_materialized_lock};
 
 pub(crate) use environment::{font_filename_is_case_folded, normalize_trace_path, resource_kind};
-pub(crate) use io::{atomic_write, unique_sibling, usable_parent};
+pub(crate) use io::{
+    atomic_write, json_document, unique_sibling, usable_parent, write_creating_parent,
+};
 pub(crate) use validation::{
-    closure_by_provider, fail_on_unresolved_packages, invalid_artifact_text,
+    closure_by_provider, fail_on_unresolved_packages, invalid_artifact_text, lowercase_hex,
     validate_provider_identifier, validate_tds_path,
 };

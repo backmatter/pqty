@@ -3,6 +3,8 @@ use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
+use serde::Serialize;
+
 use crate::artifact::model::{InputTrace, LockFile};
 use crate::artifact::validation::{validate_lock, validate_trace};
 use crate::{OPERATION_SEQUENCE, PqtyError};
@@ -36,17 +38,11 @@ pub fn read_trace(path: &Path) -> Result<InputTrace, PqtyError> {
 }
 
 fn read_text_bounded(path: &Path, limit: u64) -> Result<String, PqtyError> {
-    let file = fs::File::open(path).map_err(|source| PqtyError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let file = fs::File::open(path).map_err(PqtyError::io(path))?;
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|source| PqtyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        .map_err(PqtyError::io(path))?;
     if bytes.len() as u64 > limit {
         return Err(PqtyError::Usage(format!(
             "artifact {} exceeds the supported {} MiB limit",
@@ -66,18 +62,26 @@ fn read_text_bounded(path: &Path, limit: u64) -> Result<String, PqtyError> {
 /// replacement fails.
 pub fn write_lock(path: &Path, lock: &LockFile) -> Result<(), PqtyError> {
     validate_lock(lock)?;
-    let mut bytes = serde_json::to_vec_pretty(lock)?;
+    atomic_write(path, &json_document(lock)?)
+}
+
+/// Indented JSON that ends with a newline.
+pub(crate) fn json_document(value: &impl Serialize) -> Result<Vec<u8>, PqtyError> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
-    atomic_write(path, &bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), PqtyError> {
     let mut file = crate::temporary_file(path, "write")?;
-    file.write_all(bytes).map_err(|source| PqtyError::Io {
-        path: file.path().to_owned(),
-        source,
-    })?;
+    file.write_all(bytes).map_err(PqtyError::io(file.path()))?;
     crate::publish_file(file, path)
+}
+
+pub(crate) fn write_creating_parent(path: &Path, bytes: &[u8]) -> Result<(), PqtyError> {
+    let parent = usable_parent(path);
+    fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
+    atomic_write(path, bytes)
 }
 
 pub(crate) fn usable_parent(path: &Path) -> &Path {

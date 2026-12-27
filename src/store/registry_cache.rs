@@ -443,28 +443,6 @@ pub(crate) fn fetch_tlpdb(
     Ok(cache_path)
 }
 
-pub(super) fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut divisor = 1_u64;
-    let mut unit = 0_usize;
-    while bytes / divisor >= 1024 && unit < UNITS.len() - 1 {
-        divisor *= 1024;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        let rounded_tenths =
-            (u128::from(bytes) * 10 + u128::from(divisor / 2)) / u128::from(divisor);
-        format!(
-            "{}.{} {}",
-            rounded_tenths / 10,
-            rounded_tenths % 10,
-            UNITS[unit]
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

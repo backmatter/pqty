@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     Artifact, ArtifactFormat, MAX_CLOSURE_RUNFILES, MAX_CONTAINER_COMPRESSED_BYTES,
     MAX_PROVIDER_RUNFILES, MAX_TLPDB_PACKAGES, PqtyError, Selection, invalid_artifact_text,
-    validate_provider_identifier, validate_tds_path,
+    lowercase_hex, validate_provider_identifier, validate_tds_path,
 };
 
 /// Schema of the registry entry point, `registry.json`.
@@ -530,13 +530,6 @@ fn validate_digest(digest: &str, label: &str) -> Result<(), PqtyError> {
     } else {
         Err(invalid(format!("invalid {label}: {digest}")))
     }
-}
-
-fn lowercase_hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn validate_document(schema: &str, expected: &str, requires: &[String]) -> Result<(), PqtyError> {

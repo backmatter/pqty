@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Error returned by pqty library operations.
 #[derive(Debug)]
@@ -22,6 +22,20 @@ pub enum PqtyError {
     },
     /// Input, protocol, integrity, or command usage was invalid.
     Usage(String),
+}
+
+impl PqtyError {
+    pub(crate) fn usage(message: impl Into<String>) -> Self {
+        Self::Usage(message.into())
+    }
+
+    /// For `map_err`: attach the path of the failed operation.
+    pub(crate) fn io(path: &Path) -> impl FnOnce(io::Error) -> Self {
+        move |source| Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
 }
 
 impl std::fmt::Display for PqtyError {

@@ -10,7 +10,7 @@ use std::io::{IsTerminal as _, Write as _};
 
 use serde::Serialize;
 
-pub const PROGRESS_SCHEMA: &str = "pqty.progress/v1";
+use crate::PROGRESS_SCHEMA;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum ProgressOutput {
@@ -309,7 +309,7 @@ fn bytes_per_second(bytes: u64, elapsed_millis: u64) -> u64 {
     bytes.saturating_mul(1_000) / elapsed_millis.max(1)
 }
 
-fn human_bytes(bytes: u64) -> String {
+pub(crate) fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut divisor = 1_u64;
     let mut unit = 0_usize;

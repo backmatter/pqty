@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::{
-    MAX_ARCHIVE_ENTRY_BYTES, MAX_PROVIDER_RUNFILES, PqtyError, TlpdbIndex,
+    MAX_ARCHIVE_ENTRY_BYTES, MAX_PROVIDER_RUNFILES, PqtyError, TlpdbIndex, progress::human_bytes,
     validate_provider_identifier, validate_tds_path,
 };
 
@@ -464,7 +464,7 @@ mod transaction;
 
 use container::{ContainerRequest, fetch_container_runfiles};
 use http::validate_remote_url;
-use registry_cache::{default_cache_dir, human_bytes};
+use registry_cache::default_cache_dir;
 
 #[cfg(test)]
 pub(crate) use archive::BoundedWriter;
@@ -495,7 +495,7 @@ mod tests {
     use crate::store::{
         MetadataCachePolicy, PackageByteSource, RegistryRequest, fetch_tlpdb, provider_bytes,
     };
-    use crate::tests::temporary_test_root;
+    use crate::tests::{make_test_writable, temporary_test_root};
     use crate::{DEFAULT_TLNET, MAX_ARCHIVE_ENTRY_BYTES};
     use sha2::{Digest as _, Sha256};
     use std::fs;
@@ -503,26 +503,6 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Barrier};
     use std::thread;
-
-    #[cfg(unix)]
-    fn make_test_writable(path: &Path) {
-        use std::os::unix::fs::PermissionsExt as _;
-        let metadata = fs::metadata(path).unwrap();
-        let mut permissions = metadata.permissions();
-        permissions.set_mode(permissions.mode() | 0o200);
-        fs::set_permissions(path, permissions).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[allow(
-        clippy::permissions_set_readonly_false,
-        reason = "this Windows-only test helper must clear FILE_ATTRIBUTE_READONLY during cleanup"
-    )]
-    fn make_test_writable(path: &Path) {
-        let mut permissions = fs::metadata(path).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions).unwrap();
-    }
 
     fn tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
