@@ -1,13 +1,9 @@
 [workspace]
 release_commits = '^(feat|fix|docs|perf|revert)(\([^\r\n)]*\))?!?:|^[a-z]+(\([^\r\n)]*\))?!:|(?m)^BREAKING[ -]CHANGE:'
-allow_dirty = false
 changelog_update = false
-dependencies_update = false
-git_only = false
 git_release_enable = false
 git_tag_enable = false
 git_tag_name = "v{{ version }}"
-pr_draft = false
 publish = false
 release_always = false
 repo_url = "https://github.com/backmatter/pqty"
@@ -27,8 +23,6 @@ version_group = "pqty-suite"
 
 [[package]]
 name = "pqty-fls"
-changelog_update = false
-git_tag_enable = false
 version_group = "pqty-suite"
 
 [[package]]

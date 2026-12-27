@@ -478,8 +478,9 @@ fn verify_input_provenance(
     fixture: &Path,
     build: &Path,
 ) -> Result<()> {
-    let text = fs::read_to_string(recorder)?;
     const PACKAGE_EXTENSIONS: &[&str] = &["cls", "sty", "def", "cfg", "clo", "ltx", "mkii"];
+
+    let text = fs::read_to_string(recorder)?;
     for line in text.lines() {
         let Some(input) = line.strip_prefix("INPUT ") else {
             continue;
@@ -739,7 +740,8 @@ fn kpse_directory(name: &str) -> Result<PathBuf> {
         Ok(path)
     } else {
         Err(message(format!(
-            "kpsewhich returned no existing {name}: {path:?}"
+            "kpsewhich returned no existing {name}: {}",
+            path.display()
         )))
     }
 }

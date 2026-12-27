@@ -335,12 +335,8 @@ impl ArxivPaper {
         for file in &self.remove {
             fs::remove_file(project.join(file))?;
         }
-        let packages = self
-            .packages
-            .iter()
-            .map(|(name, version)| format!("{name} = \"{version}\"\n"))
-            .collect::<String>();
-        fs::write(project.join("pqty.toml"), format!("[packages]\n{packages}"))?;
+        let selection = toml::to_string(&BTreeMap::from([("packages", &self.packages)]))?;
+        fs::write(project.join("pqty.toml"), selection)?;
         Ok(Paper {
             name: self.id.clone(),
             project,

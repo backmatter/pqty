@@ -377,6 +377,7 @@ fn fetch(url: &str) -> Result<Answer> {
 mod tests {
     use super::*;
 
+    const NOTHING: [&str; 0] = [];
     const ZIP: &str = "https://media.example.org/2026/demo2026.zip";
     const STYLE: &str = "https://raw.githubusercontent.com/demo/kit/0123abc/demo.sty";
     const BRANCH: &str = "https://raw.githubusercontent.com/demo/kit/HEAD/demo.sty";
@@ -416,7 +417,7 @@ mod tests {
     fn a_changed_missing_or_unreachable_download_is_reported() {
         let packages = entry("demo", "2026", ZIP);
         let check = |answers: &[_]| check(&packages, &Watches::default(), answers);
-        assert!(check(&[(ZIP, content("ours", ""))]).is_empty());
+        assert_eq!(check(&[(ZIP, content("ours", ""))]), NOTHING);
         assert_eq!(
             check(&[(ZIP, content("theirs", ""))]),
             [format!("demo 2026: the download changed: {ZIP}")]
@@ -433,7 +434,10 @@ mod tests {
         // A withdrawn release needs no attention any more.
         let mut packages = packages;
         packages.get_mut("demo").unwrap()[0].withdrawn = Some("gone".into());
-        assert!(super::tests::check(&packages, &Watches::default(), &[]).is_empty());
+        assert_eq!(
+            super::tests::check(&packages, &Watches::default(), &[]),
+            NOTHING
+        );
     }
 
     #[test]
@@ -456,13 +460,13 @@ mod tests {
         let packages = entry("demo", "1.6", STYLE);
         let mut watches = Watches::default();
         let ours = (STYLE, content("ours", ""));
-        assert!(
+        assert_eq!(
             check(
                 &packages,
                 &watches,
                 &[ours.clone(), (BRANCH, content("ours", ""))]
-            )
-            .is_empty()
+            ),
+            NOTHING
         );
         assert_eq!(
             check(&packages, &watches, std::slice::from_ref(&ours)),
@@ -472,7 +476,7 @@ mod tests {
         let found = check(&packages, &watches, &answers);
         assert!(found[0].contains("a newer file than 1.6"), "{found:?}");
         watches.known.insert(BRANCH.into(), "new".into());
-        assert!(check(&packages, &watches, &answers).is_empty());
+        assert_eq!(check(&packages, &watches, &answers), NOTHING);
         watches.known.insert(BRANCH.into(), "older".into());
         assert_eq!(check(&packages, &watches, &answers).len(), 1);
     }
@@ -495,7 +499,10 @@ mod tests {
         let zip = (ZIP, content("ours", ""));
         let current = (now, content("", "get Demo2026.zip here"));
         let early = (next, content("", "coming soon"));
-        assert!(check(&packages, &watches, &[zip.clone(), current.clone(), early]).is_empty());
+        assert_eq!(
+            check(&packages, &watches, &[zip.clone(), current.clone(), early]),
+            NOTHING
+        );
         let out = (next, content("", "get styles/demo2027.zip here"));
         assert_eq!(
             check(&packages, &watches, &[zip.clone(), current, out]),
