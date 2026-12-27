@@ -35,22 +35,18 @@ pub(super) fn resolve_with_extensions(
     name: &str,
     extensions: &[&str],
 ) -> Result<Option<ResolvedSourceFile>, PqtyError> {
-    let raw_name = name.trim();
-    let name = PathBuf::from(raw_name);
-    if name.as_os_str().is_empty() || name.is_absolute() {
+    let name = name.trim();
+    if name.is_empty() || Path::new(name).is_absolute() {
         return Ok(None);
     }
-    let mut base_names = vec![name];
-    if let Some(suffix) = leading_control_sequence_path_suffix(raw_name) {
-        base_names.push(PathBuf::from(suffix));
-    }
     let mut candidates = Vec::new();
-    for name in base_names {
-        candidates.push(name.clone());
-        if name.extension().is_none() {
-            for extension in extensions {
-                candidates.push(name.with_extension(extension));
-            }
+    for name in [Some(name), leading_control_sequence_path_suffix(name)]
+        .into_iter()
+        .flatten()
+    {
+        candidates.push(PathBuf::from(name));
+        for extension in extensions {
+            candidates.push(PathBuf::from(format!("{name}.{extension}")));
         }
     }
 
