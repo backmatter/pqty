@@ -1,3 +1,4 @@
+use crate::registry::expand_dependencies;
 use crate::source::{font_name, library_files};
 use crate::store::install::stored_file_digest;
 use crate::store::object::{
@@ -572,30 +573,7 @@ fn add_runtime_providers(
         }
     }
 
-    while let Some(provider) = queue.pop_front() {
-        let dependencies = closure
-            .get(&provider)
-            .map(|entry| entry.dependencies.clone())
-            .unwrap_or_default();
-        for dependency in dependencies {
-            if index
-                .package(&dependency)
-                .is_none_or(|package| !package.belongs_to_package_layer())
-            {
-                continue;
-            }
-            if let Some(entry) = closure.get_mut(&dependency) {
-                if !entry.requested_by.contains(&provider) {
-                    entry.requested_by.push(provider.clone());
-                }
-            } else {
-                let mut entry = resolved_from(index, &dependency);
-                entry.requested_by.push(provider.clone());
-                closure.insert(dependency.clone(), entry);
-                queue.push_back(dependency);
-            }
-        }
-    }
+    expand_dependencies(index, &mut closure, &mut queue);
 
     let added = closure.len() - before;
     lock.closure = closure.into_values().collect();
@@ -624,29 +602,15 @@ pub(crate) fn add_trace_providers(
         queue.push_back(provider);
     }
 
-    while let Some(provider) = queue.pop_front() {
-        let dependencies = closure
-            .get(&provider)
-            .map(|entry| entry.dependencies.clone())
-            .unwrap_or_default();
-        for dependency in dependencies {
-            if index
-                .package(&dependency)
-                .is_none_or(|package| !package.belongs_to_package_layer())
-            {
-                continue;
-            }
-            if let Some(entry) = closure.get_mut(&dependency) {
-                if !entry.requested_by.contains(&provider) {
-                    entry.requested_by.push(provider.clone());
-                    entry.requested_by.sort();
-                }
-            } else {
-                let mut entry = resolved_from(index, &dependency);
-                entry.requested_by.push(provider.clone());
-                closure.insert(dependency.clone(), entry);
-                queue.push_back(dependency);
-            }
+    let dependents = closure
+        .iter()
+        .map(|(provider, entry)| (provider.clone(), entry.requested_by.len()))
+        .collect::<BTreeMap<_, _>>();
+    expand_dependencies(index, &mut closure, &mut queue);
+    // Lists that did not grow keep the order that the lock gave them.
+    for (provider, entry) in &mut closure {
+        if dependents.get(provider) != Some(&entry.requested_by.len()) {
+            entry.requested_by.sort();
         }
     }
 
@@ -657,6 +621,49 @@ pub(crate) fn add_trace_providers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_providers_keep_the_order_of_dependents_that_did_not_change() {
+        let metadata = concat!(
+            "name zeta\ncategory Package\ndepend shared\ndepend other\nrunfiles size=1\n RELOC/tex/latex/zeta/zeta.sty\n\n",
+            "name data\ncategory Package\ndepend shared\ndepend other\nrunfiles size=1\n RELOC/tex/generic/data/data.tex\n\n",
+            "name shared\ncategory Package\nrunfiles size=1\n RELOC/tex/latex/shared/shared.sty\n\n",
+            "name other\ncategory Package\nrunfiles size=1\n RELOC/tex/latex/other/other.sty\n\n",
+            "name traced\ncategory Package\ndepend shared\nrunfiles size=1\n RELOC/tex/latex/traced/traced.sty\n\n",
+            "name loaded\ncategory Package\ndepend shared\nrunfiles size=1\n RELOC/tex/latex/loaded/loaded.sty\n",
+        );
+        let index = crate::TlpdbIndex::parse(metadata, Path::new("tlpkg/texlive.tlpdb"));
+        let mut lock = crate::tests::scan_main(br"\usepackage{zeta}\input{data}");
+        crate::resolve(&mut lock, &index);
+        let dependents = |lock: &LockFile, provider: &str| {
+            let entry = lock.closure.iter().find(|entry| entry.provider == provider);
+            entry.unwrap().requested_by.join(" ")
+        };
+        assert_eq!(dependents(&lock, "shared"), "zeta data");
+        assert_eq!(dependents(&lock, "other"), "zeta data");
+
+        // A trace sorts the dependents of the providers it adds to.
+        let requests = BTreeSet::from(["traced.sty".to_string()]);
+        add_trace_providers(
+            &mut lock,
+            &index,
+            BTreeMap::from([("traced".to_string(), requests)]),
+        );
+        assert_eq!(dependents(&lock, "shared"), "data traced zeta");
+        assert_eq!(dependents(&lock, "other"), "zeta data");
+
+        // Hydration appends them.
+        let discovery = RuntimeProviderDiscovery {
+            parents: BTreeSet::from(["zeta".to_string()]),
+            files: BTreeSet::from(["loaded.sty".to_string()]),
+        };
+        let discovered = BTreeMap::from([("loaded".to_string(), discovery)]);
+        assert_eq!(add_runtime_providers(&mut lock, &index, discovered), 1);
+        assert_eq!(dependents(&lock, "loaded"), "zeta");
+        assert_eq!(dependents(&lock, "shared"), "data traced zeta loaded");
+        assert_eq!(dependents(&lock, "other"), "zeta data");
+    }
+
     #[test]
     fn request_cache_reuses_content_only_inside_its_operation() {
         let store = tempfile::tempdir().unwrap();
