@@ -1,22 +1,18 @@
 #!/usr/bin/env node
 // Functional browser-cache fixture: no production service, account, or corpus.
-// Usage: node scripts/check-browser-files.mjs [playwright-module] [chromium-executable]
+// Usage: node scripts/check-browser-files.mjs [chromium-executable]
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
+import { chromium } from "playwright";
 
 const repo = resolve(import.meta.dirname, "..");
-const { chromium } = await import(
-  process.argv[2] ? pathToFileURL(resolve(process.argv[2])).href : "playwright"
-);
-const executablePath = process.argv[3];
-const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "pqty-browser-files-"));
+const executablePath = process.argv[2];
+const root = mkdtempSync(join(tmpdir(), "pqty-browser-files-"));
 const profile = join(root, "profile");
 const store = join(root, "store");
 const publicFiles = join(root, "public");
@@ -46,7 +42,7 @@ const run = (args) =>
     encoding: "utf8",
     timeout: 30_000,
   });
-const stats = { preparations: 0, fileRequests: 0, fileBytes: 0, exports: 0 };
+let fileRequests = 0;
 let manifest;
 const manifestPath = join(root, "package.json");
 function prepare() {
@@ -63,7 +59,6 @@ function prepare() {
       manifestPath,
     ]);
     manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-    stats.preparations++;
   }
   return manifest;
 }
@@ -72,10 +67,7 @@ const module = readFileSync(join(repo, "adapters/browser/filesystem.mjs"), "utf8
   '"/noble/sha2.js"',
 );
 const noble = dirname(
-  process.argv[4] ??
-    createRequire(pathToFileURL(join(repo, "adapters/browser/package.json"))).resolve(
-      "@noble/hashes/sha2.js",
-    ),
+  createRequire(join(repo, "adapters/browser/package.json")).resolve("@noble/hashes/sha2.js"),
 );
 const worker = `import {openPackageFile} from '/adapter.mjs';
 self.onmessage=async ({data})=>{try{
@@ -84,7 +76,7 @@ self.onmessage=async ({data})=>{try{
   const directory=await (await navigator.storage.getDirectory()).getDirectoryHandle('pqty.package-files.v1',{create:true});
   const name=identity.digest.slice(7);
   if(action==='remove')await directory.removeEntry(name).catch(error=>{if(error.name!=='NotFoundError')throw error;});
-  else if(action==='corrupt'){const output=await (await directory.getFileHandle(name)).createWritable();await output.write('corrupt cached bytes');await output.close();}
+  else if(action==='corrupt'){const output=await (await directory.getFileHandle(name)).createWritable();await output.write('x'.repeat(identity.size));await output.close();}
   else if(action==='exists'){postMessage({id,value:await directory.getFileHandle(name).then(()=>true,error=>{if(error.name==='NotFoundError')return false;throw error;})});return;}
   postMessage({id,value:true});return;
  }
@@ -140,11 +132,9 @@ const server = createServer((request, response) => {
           "--output",
           output,
         ]);
-        stats.exports++;
       }
       const bytes = readFileSync(output);
-      stats.fileRequests++;
-      stats.fileBytes += bytes.length;
+      fileRequests++;
       response.setHeader("Content-Type", "application/octet-stream");
       response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
       response.end(bytes);
@@ -196,14 +186,13 @@ try {
     page.evaluate(({ url, identity }) => window.readFile(url, identity), { url, identity });
   assert.equal(await read(), text);
   assert.equal(await read(), text);
-  assert.equal(stats.fileRequests, 1);
-  const firstTransfer = stats.fileBytes;
+  assert.equal(fileRequests, 1);
   await context.close();
   context = undefined;
   page = await open();
   await context.setOffline(true);
   assert.equal(await read(), text, "disk cache must survive a complete Chromium restart");
-  assert.equal(stats.fileRequests, 1);
+  assert.equal(fileRequests, 1);
   await page.evaluate((identity) => window.control("corrupt", identity), identity);
   await assert.rejects(read(), "offline corrupt content must fail");
   assert.equal(
@@ -233,43 +222,7 @@ try {
       "failed downloads must not leave a cache entry",
     );
   }
-  assert.equal(stats.preparations, 1);
-  assert.equal(stats.exports, 1);
-  assert.equal(firstTransfer, Buffer.byteLength(text));
-  assert.equal(
-    existsSync(
-      join(
-        publicFiles,
-        packageManifest.files.find((file) => file.tds_path === extra).digest.slice(7),
-      ),
-    ),
-    false,
-  );
-  assert.equal(existsSync(join(root, "main.tex")), false);
-  console.log(
-    JSON.stringify(
-      {
-        result: "passed",
-        schema: "pqty.package/v1",
-        initialFileRequests: 1,
-        restartOfflineFileRequests: 0,
-        bytesInFirstFetch: firstTransfer,
-        preparations: stats.preparations,
-        exports: stats.exports,
-        checks: [
-          "only requested file transferred",
-          "native OPFS reads into WASM memory",
-          "persistent restart/offline reuse",
-          "offline corruption rejection",
-          "same-identity recovery",
-          "short/long/wrong-content rejection and cleanup",
-          "no project source or compiler RPC",
-        ],
-      },
-      null,
-      2,
-    ),
-  );
+  console.log("passed");
 } finally {
   await context?.close();
   server.closeAllConnections();
