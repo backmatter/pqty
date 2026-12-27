@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
+use super::model::basename;
 use crate::{
     Artifact, ArtifactFormat, MAX_CLOSURE_RUNFILES, MAX_CONTAINER_COMPRESSED_BYTES,
-    MAX_PROVIDER_RUNFILES, MAX_TLPDB_PACKAGES, PqtyError, Selection, invalid_artifact_text,
-    lowercase_hex, validate_provider_identifier, validate_tds_path,
+    MAX_PROVIDER_RUNFILES, MAX_TLPDB_PACKAGES, PqtyError, Selection, digest_bytes,
+    invalid_artifact_text, lowercase_hex, validate_provider_identifier, validate_tds_path,
 };
 
 /// Schema of the registry entry point, `registry.json`.
@@ -266,12 +266,7 @@ impl RegistrySnapshot {
             .packages
             .iter()
             .filter(|(_, release)| release.origin == ReleaseOrigin::Community)
-            .filter(|(_, release)| {
-                release
-                    .files
-                    .iter()
-                    .any(|path| path.rsplit('/').next() == Some(file))
-            })
+            .filter(|(_, release)| release.files.iter().any(|path| basename(path) == file))
             .map(|(name, _)| name.clone())
             .chain(self.superseded.get(file).into_iter().flatten().cloned())
             .collect::<Vec<_>>();
@@ -340,7 +335,7 @@ impl Release {
     pub fn digest(&self) -> Result<String, PqtyError> {
         // `serde_json::Value` objects are ordered maps, so this sorts keys.
         let canonical = serde_json::to_vec(&serde_json::to_value(self)?)?;
-        Ok(format!("sha256:{}", hex::encode(Sha256::digest(canonical))))
+        Ok(digest_bytes(&canonical))
     }
 
     /// Version text and release number as shown in locks, such as `2.17z#3`.
@@ -555,7 +550,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn community_release(version: &str, sequence: u64, file: &str) -> Release {
-        let member = file.rsplit('/').next().unwrap().to_string();
+        let member = basename(file).to_string();
         Release {
             version: version.into(),
             sequence,

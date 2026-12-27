@@ -2,14 +2,10 @@ use std::path::Path;
 
 use crate::{Registry, Release, Selection, normalize_runfile};
 
-// Resolver (A-path: TeX Live tlpdb).
-//
-// The resolver talks to a `PackageRegistry`, never to tlpdb directly, so the
-// B-path (a CTAN-derived index) is another implementation and not a rewrite.
-// ---------------------------------------------------------------------------
-
-/// Distribution-agnostic package index. `TlpdbIndex` is the A-path; a future
-/// CTAN-derived index implements the same trait.
+/// Package index that requests are resolved against.
+///
+/// [`TlpdbIndex`](crate::TlpdbIndex) implements it for TeX Live databases and
+/// pqty registries.
 pub trait PackageRegistry {
     /// Providers shipping `<stem>.<ext>` for the requested extensions.
     fn providers_of(&self, stem: &str, extensions: &[&str]) -> Vec<&str>;
@@ -110,11 +106,8 @@ pub struct IndexPackage {
 }
 
 impl IndexPackage {
+    /// Whether the provider ships anything that a document can load.
     pub(crate) fn belongs_to_package_layer(&self) -> bool {
-        self.provides_package_resource()
-    }
-
-    pub(super) fn provides_package_resource(&self) -> bool {
         matches!(self.category.as_str(), "Package" | "TLCore" | "ConTeXt")
             && self.runfiles.iter().any(|path| {
                 if !is_texmf_runfile(path) {
@@ -123,6 +116,20 @@ impl IndexPackage {
                 let (_, path) = normalize_runfile(path);
                 !matches!(path.split('/').next(), Some("doc" | "source"))
             })
+    }
+}
+
+pub(crate) fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether a normalized TDS path answers a request, which is either a whole
+/// path or only a file name.
+pub(super) fn matches_request(path: &str, request: &str) -> bool {
+    if request.contains('/') {
+        path == request
+    } else {
+        basename(path) == request
     }
 }
 

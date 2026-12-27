@@ -1,4 +1,5 @@
 //! Snapshot-bound font-map metadata. Backend/profile selection stays with hosts.
+use super::model::basename;
 use crate::{
     LockFile, MAX_CLOSURE_RUNFILES, PackageRegistry, PqtyError, Registry, ResolvedEnvironment,
     TlpdbIndex, normalize_runfile, validate_materialized_lock, validate_tds_path,
@@ -53,7 +54,7 @@ pub struct FontMapManifest {
     pub schema: String,
     /// Registry identity including its metadata digest.
     pub registry: Registry,
-    /// Existing v1 environment fingerprint, unchanged by this projection.
+    /// Fingerprint of the [`ResolvedEnvironment`] this manifest belongs to.
     pub environment_fingerprint: String,
     /// Declarations ordered by provider, type, and name; duplicates removed.
     pub maps: Vec<ResolvedFontMap>,
@@ -115,8 +116,7 @@ impl TlpdbIndex {
                             self.package(owner).into_iter().flat_map(move |package| {
                                 package.runfiles.iter().filter_map(move |file| {
                                     let path = normalize_runfile(file).1;
-                                    (path.rsplit('/').next() == Some(declaration.name.as_str()))
-                                        .then_some((owner, path))
+                                    (basename(&path) == declaration.name).then_some((owner, path))
                                 })
                             })
                         })
