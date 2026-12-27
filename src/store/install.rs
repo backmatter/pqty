@@ -154,17 +154,15 @@ fn emit_locked_download_plan(
     entries: &[&ResolvedPackage],
 ) -> Result<(), PqtyError> {
     let cache_dir = default_cache_dir().join("containers");
-    if lock.schema == crate::LOCK_SCHEMA_V2 {
-        emit_artifact_download_plan(&cache_dir, entries);
-        return Ok(());
-    }
     let mut containers = Vec::new();
     for entry in entries {
-        if is_remote(&locked_registry(lock, entry)?.url) {
+        if entry.source.artifacts.is_empty() && is_remote(&locked_registry(lock, entry)?.url) {
             containers.push(*entry);
         }
     }
-    emit_container_download_plan(&cache_dir, &containers)
+    emit_container_download_plan(&cache_dir, &containers)?;
+    emit_artifact_download_plan(&cache_dir, entries);
+    Ok(())
 }
 
 fn locked_registry<'a>(

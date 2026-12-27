@@ -442,13 +442,28 @@ fn registry_packages_join_a_named_texlive_database() {
     assert_eq!(package["registry"]["id"], "example");
     assert_eq!(package["files"].as_array().unwrap().len(), 1);
 
+    // The download plan counts the TeX Live containers and the release files.
+    let mut remote = lock.clone();
+    remote["registries"][0]["url"] = json!("https://example.invalid/tlnet");
+    remote["closure"][0]["source"]["container_checksum"] = json!("ab".repeat(64));
+    remote["closure"][0]["source"]["container_size"] = json!(7);
+    fs::write(project.path("remote.lock"), remote.to_string()).unwrap();
+    fs::remove_dir_all(root.join("cache/pqty/store")).unwrap();
+    let stderr = project.fails(&["install", "--lock", "remote.lock", "--out", "remote"]);
+    let planned = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "download-plan")
+        .map(|event| event["items_total"].as_u64().unwrap())
+        .sum::<u64>();
+    assert_eq!(planned, 2, "{stderr}");
+
     // A named database also replaces the one that pqty.toml names.
     fs::write(
         project.path("pqty.toml"),
         "[registry]\nremote = \"2026-07-26\"\n[packages]\nvenue = \"2025\"\n",
     )
     .unwrap();
-    fs::remove_dir_all(root.join("cache/pqty/store")).unwrap();
     run(&[&["lock", "main.tex"][..], &texlive].concat());
     assert_eq!(project.lock()["registries"], lock["registries"]);
 }
