@@ -459,6 +459,24 @@ fn direct_usage_errors_do_not_repeat_the_command_name() {
 }
 
 #[test]
+fn a_missing_entry_file_is_named_with_and_without_input_roots() {
+    let (root, _) = create_fixture();
+    for options in [&[][..], &["--input-root", "texmf-dist"]] {
+        let output = pqty(&root)
+            .args(options)
+            .args(["scan", "missing.tex"])
+            .output()
+            .expect("run pqty");
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim_end(),
+            "pqty: root TeX file is missing: missing.tex"
+        );
+    }
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
 fn environment_export_is_atomic_and_matches_stdout() {
     let (root, tlpdb) = create_fixture();
     let (exact_lock, _) = run_resolution_commands(&root, &tlpdb);

@@ -25,18 +25,8 @@ pub(super) fn read_source_file(
     tree: &impl SourceTree,
     path: &VirtualPath,
 ) -> Result<Option<Vec<u8>>, PqtyError> {
-    tree.read(path).map_err(|source| PqtyError::Io {
-        path: PathBuf::from(path.as_str()),
-        source,
-    })
-}
-
-pub(super) fn resolve_tex_input(
-    tree: &impl SourceTree,
-    current_path: &VirtualPath,
-    name: &str,
-) -> Result<Option<ResolvedSourceFile>, PqtyError> {
-    resolve_with_extensions(tree, current_path, name, &["tex"])
+    tree.read(path)
+        .map_err(PqtyError::io(Path::new(path.as_str())))
 }
 
 pub(super) fn resolve_with_extensions(
@@ -84,11 +74,9 @@ pub(super) fn resolve_with_extensions(
             }
         }
         if let Some(candidate) = normalize_project_path(candidate)
-            && let Some((path, bytes)) =
-                tree.search(&candidate).map_err(|source| PqtyError::Io {
-                    path: PathBuf::from(candidate.as_str()),
-                    source,
-                })?
+            && let Some((path, bytes)) = tree
+                .search(&candidate)
+                .map_err(PqtyError::io(Path::new(candidate.as_str())))?
         {
             return Ok(Some(ResolvedSourceFile { path, bytes }));
         }
@@ -99,12 +87,9 @@ pub(super) fn resolve_with_extensions(
     for candidate in &candidates {
         for path in paths_of(candidate) {
             if let Some(path) = normalize_project_path(&path)
-                && let Some((path, bytes)) =
-                    tree.read_case_folded(&path)
-                        .map_err(|source| PqtyError::Io {
-                            path: PathBuf::from(path.as_str()),
-                            source,
-                        })?
+                && let Some((path, bytes)) = tree
+                    .read_case_folded(&path)
+                    .map_err(PqtyError::io(Path::new(path.as_str())))?
             {
                 return Ok(Some(ResolvedSourceFile { path, bytes }));
             }
@@ -154,31 +139,28 @@ pub(super) fn normalize_project_path(path: &Path) -> Option<VirtualPath> {
     (!parts.is_empty()).then(|| VirtualPath(parts.join("/")))
 }
 
-#[cfg(test)]
-pub(crate) fn clean_relative_name(value: &str) -> Option<PathBuf> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = Path::new(trimmed);
-    if path.is_absolute() {
-        return None;
-    }
-    let mut cleaned = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => cleaned.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    (!cleaned.as_os_str().is_empty()).then_some(cleaned)
-}
-
 pub(crate) fn canonical_or_original(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub(crate) fn digest_bytes(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::normalize_project_path;
+
+    #[test]
+    fn project_paths_stay_inside_the_project() {
+        for path in ["../secret", "a/../../secret", "/tmp/main.tex", "."] {
+            assert_eq!(normalize_project_path(Path::new(path)), None, "{path}");
+        }
+        for path in ["main.tex", "./main.tex", "chapters/../main.tex"] {
+            let normalized = normalize_project_path(Path::new(path)).unwrap();
+            assert_eq!(normalized.as_str(), "main.tex", "{path}");
+        }
+    }
 }
