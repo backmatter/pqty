@@ -441,6 +441,16 @@ fn registry_packages_join_a_named_texlive_database() {
     let package: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(package["registry"]["id"], "example");
     assert_eq!(package["files"].as_array().unwrap().len(), 1);
+
+    // A named database also replaces the one that pqty.toml names.
+    fs::write(
+        project.path("pqty.toml"),
+        "[registry]\nremote = \"2026-07-26\"\n[packages]\nvenue = \"2025\"\n",
+    )
+    .unwrap();
+    fs::remove_dir_all(root.join("cache/pqty/store")).unwrap();
+    run(&[&["lock", "main.tex"][..], &texlive].concat());
+    assert_eq!(project.lock()["registries"], lock["registries"]);
 }
 
 /// Keys come from pqty itself, sign what `registry build` wrote, and only the

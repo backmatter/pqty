@@ -15,10 +15,10 @@ use crate::{
     BibliographyKind, ConsumerRequirements, ConvergenceStatus, InputKind, LockFile, LockStage,
     PackageRequest, PqtyError, RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex,
     byte_source, converge_trace, fail_on_unresolved_packages, hydrate_lock,
-    install_locked_with_policy, load_convergence_index, load_tlpdb_index,
-    normalized_consumer_requirements, print_explanation, print_tree, print_why, progress,
-    read_lock, read_trace, require_runtime, resolve, scan_cli_project, stable_convergence_report,
-    tlnet_base_from_tlpdb_url, tree_matches_lock, validate_lock, validate_tlpdb_digest, write_lock,
+    install_locked_with_policy, load_convergence_index, normalized_consumer_requirements,
+    print_explanation, print_tree, print_why, progress, read_lock, read_trace, require_runtime,
+    resolve, scan_cli_project, stable_convergence_report, tlnet_base_from_tlpdb_url,
+    tree_matches_lock, validate_lock, validate_tlpdb_digest, write_lock,
 };
 
 pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
@@ -158,15 +158,7 @@ impl ExecutionContext {
     ) -> Result<IndexSource, PqtyError> {
         let explicit = tlpdb.is_some() || tlpdb_url.is_some() || remote.is_some();
         if explicit || self.config.names_texlive() {
-            let texlive = TexliveSource {
-                request: self.config.registry_request(
-                    tlpdb_url,
-                    remote,
-                    self.offline,
-                    self.allow_insecure,
-                )?,
-                tlpdb,
-            };
+            let texlive = self.texlive_source(tlpdb, tlpdb_url, remote)?;
             if self.packages.is_empty() && self.config.packages()?.is_empty() {
                 return Ok(IndexSource::Texlive(texlive));
             }
@@ -184,6 +176,23 @@ impl ExecutionContext {
             }));
         }
         Ok(IndexSource::Registry(selection))
+    }
+
+    /// The TeX Live database in use. A local one also supplies the package
+    /// files, so it replaces a registry that pqty.toml names.
+    fn texlive_source(
+        &self,
+        tlpdb: Option<PathBuf>,
+        tlpdb_url: Option<String>,
+        remote: Option<RemoteSelector>,
+    ) -> Result<TexliveSource, PqtyError> {
+        let request = if tlpdb.is_some() {
+            None
+        } else {
+            self.config
+                .registry_request(tlpdb_url, remote, self.offline, self.allow_insecure)?
+        };
+        Ok(TexliveSource { tlpdb, request })
     }
 
     /// The pqty registry in use: `--registry`, pqty.toml, or the built-in one.
@@ -332,19 +341,11 @@ fn run_registry(context: &ExecutionContext, args: RegistryArgs) -> Result<(), Pq
     if let Some(action) = action {
         return run_registry_action(context, action);
     }
-    let registry =
-        context
-            .config
-            .registry_request(None, remote, context.offline, context.allow_insecure)?;
-    let index = if !runtime_files && registry.is_none() {
-        crate::TlpdbIndex::load_installed(
-            tlpdb
-                .as_deref()
-                .ok_or_else(|| PqtyError::Usage("provide --tlpdb or --remote".into()))?,
-        )?
-    } else {
-        load_tlpdb_index(tlpdb, registry.as_ref())?
-    };
+    let texlive = context.texlive_source(tlpdb, None, remote)?;
+    if !runtime_files && texlive.tlpdb.is_none() && texlive.request.is_none() {
+        return Err(PqtyError::usage("provide --tlpdb or --remote"));
+    }
+    let index = texlive.load()?;
     if let Some(expected) = tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
@@ -382,19 +383,14 @@ fn run_package(context: &ExecutionContext, args: PackageArgs) -> Result<(), Pqty
 }
 
 fn run_mirror(context: &ExecutionContext, args: MirrorArgs) -> Result<(), PqtyError> {
-    let registry = context.config.registry_request(
-        args.tlpdb_url,
-        args.remote,
-        context.offline,
-        context.allow_insecure,
-    )?;
-    let index = load_tlpdb_index(args.tlpdb, registry.as_ref())?;
+    let texlive = context.texlive_source(args.tlpdb, args.tlpdb_url, args.remote)?;
+    let index = texlive.load()?;
     if let Some(expected) = args.tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
     crate::mirror_packages(
         &index,
-        &byte_source(registry.as_ref(), &index)?,
+        &byte_source(texlive.request.as_ref(), &index)?,
         &context.config.store_dir(args.store),
         &args.output,
     )
