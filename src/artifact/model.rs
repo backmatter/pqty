@@ -26,7 +26,7 @@ pub struct LockFile {
     pub schema: String,
     /// Explicit completeness state of this lock.
     pub stage: LockStage,
-    /// Provenance of the producing tool (npm/Cargo/uv all stamp this).
+    /// Name and version of the producing tool.
     pub generated_with: String,
     /// Declared resolution environment. Empty until a resolver runs.
     #[serde(default, skip_serializing_if = "Environment::is_empty")]
@@ -61,7 +61,7 @@ pub struct LockFile {
     pub bibliographies: Vec<BibliographyRecord>,
     /// Graphics referenced by project source.
     pub graphics: Vec<GraphicRecord>,
-    /// Flat resolved dependency closure (Cargo/uv model): every provider needed,
+    /// Flat resolved dependency closure: every provider needed,
     /// direct and transitive. Empty until a resolver runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closure: Vec<ResolvedPackage>,
@@ -240,25 +240,7 @@ pub struct Location {
     pub line: usize,
 }
 
-// ---------------------------------------------------------------------------
-// Resolution model (pqty.lock/v1).
-//
-// Borrowed deliberately from modern language package managers, keeping only
-// what fits LaTeX:
-//   * integrity hashes + recorded dependency edges   (npm, Cargo, uv)
-//   * explicit typed package sources                 (Cargo, uv)
-//   * direct-vs-transitive distinction               (npm, Cargo)
-//   * content-addressable shared store keys           (pnpm)
-//   * declared environment / markers                  (uv requires-python)
-//
-// Deliberately NOT borrowed: SemVer range solving / MVS. TeX Live is an
-// internally-consistent distribution, so pqty pins ONE snapshot (nixpkgs/distro
-// model) instead of solving per-package version ranges.
-// ---------------------------------------------------------------------------
-
 /// Resolution environment the closure must satisfy (e.g. which TeX engines).
-/// Mirrors uv's `requires-python` / resolution markers: the lock is pinned
-/// against a declared environment, not "whatever happens to be installed".
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
@@ -356,8 +338,7 @@ pub enum ArtifactFormat {
 }
 
 /// A package after resolution. Carries identity, provenance, integrity, and the
-/// recorded dependency edges so the closure can be verified and rebuilt offline
-/// (Cargo and uv keep the graph in the lock for exactly this reason).
+/// recorded dependency edges so the closure can be verified and rebuilt offline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedPackage {
@@ -374,8 +355,8 @@ pub struct ResolvedPackage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub satisfies: Vec<String>,
     /// Subresource-integrity-style digest of the resolved artifact, e.g.
-    /// `sha256-<base64>` (npm integrity / Cargo checksum / uv hash). Filled at
-    /// materialize time, when actual bytes are fetched.
+    /// `sha256-<base64>`. Filled at materialize time, when actual bytes are
+    /// fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrity: Option<String>,
     /// Provider names this package depends on (tlpdb `depend` edges).
@@ -387,8 +368,8 @@ pub struct ResolvedPackage {
     /// For transitive packages: the providers that pulled this one in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requested_by: Vec<String>,
-    /// Content-addressable key in the shared pqty store (pnpm-style dedup across
-    /// projects via a global store + linking). Filled at materialize time.
+    /// Content-addressable key in the pqty store shared by all projects. Filled
+    /// at materialize time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_key: Option<String>,
     /// Engine constraints when the package is engine-specific
@@ -423,7 +404,7 @@ pub struct PackageSource {
     pub registry: Option<String>,
     /// Source implementation used to retrieve the package.
     pub kind: PackageSourceKind,
-    /// Path within the registry, URL, or git revision, depending on `kind`.
+    /// Provider name within the registry.
     pub locator: String,
     /// sha512 of the downloadable `.tar.xz` container (tlpdb `containerchecksum`),
     /// verified before extraction when fetching remotely.

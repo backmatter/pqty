@@ -15,7 +15,7 @@ package layer.
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Always `pqty.env/v1`. |
+| `schema` | `pqty.env/v1`, or `pqty.env/v2` for a `pqty.lock/v2` lock. |
 | `fingerprint` | Opaque SHA-256 identity of the complete manifest. |
 | `lock_schema` | Schema of the producing lock. |
 | `registries` | Pinned package origins and metadata digests. |

@@ -107,7 +107,7 @@ apply (128 MiB per file and 8 GiB of expanded closure bytes).
 The [closed JSON Schema](../schemas/pqty.files.schema.json) defines:
 
 - `schema`: `pqty.files/v1`;
-- `environment_fingerprint`: the existing `pqty.env/v1` fingerprint;
+- `environment_fingerprint`: the `fingerprint` of the [environment](environment-schema.md);
 - `files`: the complete index sorted by normalized `tds_path`, with `owner`,
   engine-neutral `kind`, lowercase `sha256:<hex>` content `digest`, and byte `size`;
 - `fingerprint`: lowercase `sha256:<hex>` of compact JSON serialization of
