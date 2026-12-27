@@ -152,6 +152,9 @@ fn argument_scan_stops_at_blank_line() {
         "{:?}",
         commands[0].1.required
     );
+    let commands = scan_commands("\\input\n\ntoolate");
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].1.required, [""; 0]);
 }
 
 #[test]
