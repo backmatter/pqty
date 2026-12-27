@@ -3,6 +3,18 @@ name: CI
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # What no job here reads.
+    paths-ignore: ["docs/**", "*.md"]
+  # Pull requests can only use caches of their own and of main. Main saves new
+  # ones when what they hold has changed.
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - pnpm-lock.yaml
+      - rust-toolchain.toml
+      - .github/actions/texlive/**
+      - .github/workflows/ci.yml
   workflow_dispatch:
 
 permissions:
@@ -42,6 +54,11 @@ jobs:
       - name: Show pinned toolchain
         run: rustup show active-toolchain
 
+      - name: Restore compiled dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/faster' }}
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -77,6 +94,11 @@ jobs:
         run: vp run check
       - name: Install headless Chromium
         run: vp exec -- playwright install --with-deps --only-shell chromium
+      - name: Restore compiled dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/faster' }}
+
       - name: Build native fixture CLI
         run: cargo build --locked --bin pqty
       - name: Verify streamed files, integrity and persistent offline reuse
@@ -98,14 +120,13 @@ jobs:
       - name: Set up TeX Live
         uses: ./.github/actions/texlive
 
-      - name: Verify common project
-        run: cargo xtask tex common
+      - name: Restore compiled dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/faster' }}
 
-      - name: Verify Runtime Convergence
-        run: cargo xtask tex convergence
-
-      - name: Verify five-project corpus
-        run: cargo xtask tex corpus
+      - name: Verify common project, Runtime Convergence and five-project corpus
+        run: cargo xtask tex
 
       - name: Upload corpus metrics
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
