@@ -265,8 +265,12 @@ fn golden_v1_artifacts_are_real_outputs_and_remain_readable() {
 
 #[test]
 fn artifact_deserializers_reject_unknown_fields() {
-    let mut lock: serde_json::Value =
+    let golden: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/golden/v1/lock-exact.json")).unwrap();
+    let mut lock = golden.clone();
+    lock["surprise"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<LockFile>(lock).is_err());
+    let mut lock = golden;
     lock["closure"][0]["surprise"] = serde_json::json!(true);
     assert!(serde_json::from_value::<LockFile>(lock).is_err());
 

@@ -95,9 +95,13 @@ fn rejects_adversarial_tlpdb_records_before_indexing() {
 }
 
 #[test]
-fn rejects_malformed_artifact_fixture() {
+fn a_lock_whose_root_leaves_the_project_is_rejected() {
     let text = include_str!("../../tests/fixtures/adversarial/malformed-lock.json");
-    assert!(serde_json::from_str::<LockFile>(text).is_err());
+    let error = validate_lock(&serde_json::from_str(text).unwrap()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "lock root is not a Portable Path: ../escape"
+    );
 }
 
 #[test]
@@ -424,6 +428,6 @@ use crate::{
     BoundedWriter, ConsumerRequirements, Environment, LOCK_SCHEMA, Location, LockFile, LockStage,
     MemorySourceTree, ObservedInput, PackageRecord, PackageRegistry, ResourceKind, TlpdbIndex,
     TraceScope, VirtualPath, digest_bytes, normalize_runfile, read_bounded, require_runtime,
-    resolve, scan_source, tlnet_base_from_tlpdb_url, trace_provider_candidates,
+    resolve, scan_source, tlnet_base_from_tlpdb_url, trace_provider_candidates, validate_lock,
     validate_portable_path, validate_provider_identifier, validate_tds_path,
 };

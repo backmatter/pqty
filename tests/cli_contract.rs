@@ -73,7 +73,7 @@ fn make_tree_writable(path: &Path) {
 }
 
 #[test]
-fn every_supported_pqty_command_has_a_contract_smoke_case() {
+fn a_local_project_runs_from_scan_to_convergence() {
     let (root, tlpdb) = create_fixture();
     let (exact_lock, lock_store) = run_resolution_commands(&root, &tlpdb);
     run_environment_commands(&root, &exact_lock, &lock_store);
@@ -335,8 +335,13 @@ fn run_resolution_commands(root: &Path, tlpdb: &Path) -> (PathBuf, PathBuf) {
         .expect("capabilities JSON");
     assert_eq!(capabilities["schema"], "pqty.capabilities/v1");
     assert_eq!(capabilities["progress_schema"], "pqty.progress/v1");
-    run_ok(pqty(root).args(["scan", "main.tex"]));
-    run_ok(pqty(root).args(["explain", "main.tex"]));
+    let scan = run_ok(pqty(root).args(["scan", "main.tex"]));
+    let scan: serde_json::Value = serde_json::from_slice(&scan.stdout).expect("scan JSON");
+    assert_eq!(scan["packages"][0]["name"], "foo");
+    let explain = run_ok(pqty(root).args(["explain", "main.tex"]));
+    assert!(
+        String::from_utf8_lossy(&explain.stdout).contains("foo via \\usepackage at main.tex:1")
+    );
 
     let mut tree = pqty(root);
     tree.args(["tree", "main.tex"]);
@@ -836,6 +841,42 @@ fn standalone_package_commands_need_no_project_and_export_only_one_file() {
             .unwrap();
         assert!(!result.status.success());
     }
+    make_tree_writable(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_local_database_can_be_queried_and_mirrored() {
+    let (root, tlpdb) = create_fixture();
+    let mut query = pqty(&root);
+    query.arg("registry");
+    arg_path(&mut query, "--tlpdb", &tlpdb);
+    let plain: serde_json::Value = serde_json::from_slice(&run_ok(&mut query).stdout).unwrap();
+    assert_eq!(plain["schema"], "pqty.registry/v1");
+    assert!(plain.get("file_owners").is_none());
+    let owners: serde_json::Value =
+        serde_json::from_slice(&run_ok(query.arg("--runtime-files")).stdout).unwrap();
+    assert_eq!(owners["file_owners"]["foo.sty"], serde_json::json!(["foo"]));
+
+    let mut mirror = pqty(&root);
+    mirror.args(["mirror", "--store", "store", "--output", "mirror"]);
+    arg_path(&mut mirror, "--tlpdb", &tlpdb);
+    run_ok(&mut mirror);
+    let digest = owners["metadata_digest"].as_str().unwrap();
+    let catalog = root.join(format!(
+        "mirror/catalogs/{}.json",
+        digest.strip_prefix("sha256:").unwrap()
+    ));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(catalog).unwrap()).unwrap(),
+        owners
+    );
+    let mut objects = fs::read_dir(root.join("mirror/public"))
+        .unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    objects.sort();
+    assert_eq!(objects, [b"% baz", b"% foo"]);
     make_tree_writable(&root);
     fs::remove_dir_all(root).unwrap();
 }

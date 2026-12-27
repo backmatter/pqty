@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest as _, Sha256};
+
+const PACKAGE: &[u8] = br"\ProvidesPackage{foo}";
+
 fn temporary_root() -> PathBuf {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -55,7 +59,7 @@ fn concurrent_cli_processes_share_one_store_without_overwrite() {
     fs::create_dir_all(tlpdb.parent().expect("tlpdb parent")).expect("tlpdb directory");
     fs::create_dir_all(package.parent().expect("package parent")).expect("package directory");
     fs::write(root.join("main.tex"), br"\usepackage{foo}").expect("source");
-    fs::write(&package, br"\ProvidesPackage{foo}").expect("package");
+    fs::write(&package, PACKAGE).expect("package");
     fs::write(
         &tlpdb,
         concat!(
@@ -120,15 +124,19 @@ fn concurrent_cli_processes_share_one_store_without_overwrite() {
         })
         .flat_map(|entry| fs::read_dir(entry.path()).expect("object shard"))
         .filter_map(Result::ok)
+        .map(|entry| entry.path())
         .collect::<Vec<_>>();
-    assert!(!objects.is_empty());
-    assert!(objects.iter().all(|entry| {
-        entry
-            .metadata()
+    let digest = hex::encode(Sha256::digest(PACKAGE));
+    assert_eq!(objects, [store.join(&digest[..2]).join(&digest)]);
+    assert_eq!(fs::read(&objects[0]).expect("object"), PACKAGE);
+    assert!(
+        fs::metadata(&objects[0])
             .expect("object metadata")
             .permissions()
             .readonly()
-    }));
+    );
+    // A damaged object would have been replaced, with a message on stderr only.
+    assert!(!store.join("quarantine").exists());
 
     make_tree_writable(&root);
     fs::remove_dir_all(root).expect("cleanup");
