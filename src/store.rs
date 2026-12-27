@@ -459,7 +459,7 @@ mod tests {
     use crate::store::{
         MetadataCachePolicy, PackageByteSource, RegistryRequest, fetch_tlpdb, provider_bytes,
     };
-    use crate::tests::{make_test_writable, temporary_test_root};
+    use crate::tests::{make_test_writable, scan_main, temporary_test_root};
     use crate::{DEFAULT_TLNET, MAX_ARCHIVE_ENTRY_BYTES};
     use sha2::{Digest as _, Sha256};
     use std::fs;
@@ -589,9 +589,7 @@ mod tests {
 
     #[test]
     fn remote_streams_verify_the_container_and_complete_file_set_before_provider_publication() {
-        use crate::{
-            MemorySourceTree, TlpdbIndex, VirtualPath, hydrate_lock, resolve, scan_source,
-        };
+        use crate::{TlpdbIndex, hydrate_lock, resolve};
         use sha2::Sha512;
         let root = temporary_test_root("remote-stream");
         let cache = root.join("cache");
@@ -613,9 +611,7 @@ mod tests {
         let mut index =
             TlpdbIndex::try_parse(&metadata, &root.join("tlpkg/texlive.tlpdb")).unwrap();
         index.origin = Some("https://example.invalid/tlnet".into());
-        let mut tree = MemorySourceTree::default();
-        tree.insert(VirtualPath::new("main.tex").unwrap(), br"\usepackage{demo}");
-        let scanned = scan_source(&tree, VirtualPath::new("main.tex").unwrap()).unwrap();
+        let scanned = scan_main(br"\usepackage{demo}");
         let source = PackageByteSource::tlnet("https://example.invalid/tlnet", &cache, true);
         let mut lock = scanned.clone();
         resolve(&mut lock, &index);
@@ -695,9 +691,7 @@ mod tests {
 
     #[test]
     fn content_lost_with_the_power_is_unpacked_again_and_never_used() {
-        use crate::{
-            MemorySourceTree, TlpdbIndex, VirtualPath, hydrate_lock, resolve, scan_source,
-        };
+        use crate::{TlpdbIndex, hydrate_lock, resolve};
         use sha2::Sha512;
         use std::fmt::Write as _;
         let root = temporary_test_root("power-loss");
@@ -726,9 +720,7 @@ mod tests {
         let mut index =
             TlpdbIndex::try_parse(&metadata, &root.join("tlpkg/texlive.tlpdb")).unwrap();
         index.origin = Some("https://example.invalid/tlnet".into());
-        let mut tree = MemorySourceTree::default();
-        tree.insert(VirtualPath::new("main.tex").unwrap(), br"\usepackage{demo}");
-        let mut resolved = scan_source(&tree, VirtualPath::new("main.tex").unwrap()).unwrap();
+        let mut resolved = scan_main(br"\usepackage{demo}");
         resolve(&mut resolved, &index);
         let source = PackageByteSource::tlnet("https://example.invalid/tlnet", &cache, true);
         let store = root.join("store");

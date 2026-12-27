@@ -424,11 +424,10 @@ mod tests {
         task.join().unwrap();
         assert_eq!(manifest.files.len(), 2);
         assert!(!root.path().join("main.tex").exists());
-        let schema: serde_json::Value =
-            serde_json::from_str(include_str!("../../schemas/pqty.package.schema.json")).unwrap();
-        let value = serde_json::to_value(&manifest).unwrap();
-        jsonschema::draft202012::meta::validate(&schema).unwrap();
-        jsonschema::draft202012::validate(&schema, &value).unwrap();
+        crate::tests::assert_schema(
+            include_str!("../../schemas/pqty.package.schema.json"),
+            &manifest,
+        );
         // Drop the compressed download cache entirely. A fresh preparation
         // still succeeds offline from the persisted verified package record.
         fs::remove_dir_all(cache).unwrap();

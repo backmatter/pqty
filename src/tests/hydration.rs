@@ -1,3 +1,8 @@
+use std::fs;
+
+use crate::tests::{scan_main, temporary_test_root};
+use crate::{PackageByteSource, TlpdbIndex, VirtualPath, hydrate_lock, resolve};
+
 #[test]
 fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
     let root = temporary_test_root("runtime-closure");
@@ -42,12 +47,7 @@ fn hydration_adds_static_runtime_providers_and_skips_engine_components() {
         " bin/test/engine\n",
     );
     let index = TlpdbIndex::parse(sample, &root.join("tlpkg/texlive.tlpdb"));
-    let mut source = MemorySourceTree::default();
-    source.insert(
-        VirtualPath::new("main.tex").unwrap(),
-        br"\usepackage{alpha}",
-    );
-    let mut lock = scan_source(&source, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut lock = scan_main(br"\usepackage{alpha}");
     resolve(&mut lock, &index);
     assert_eq!(
         lock.closure
@@ -108,13 +108,6 @@ fn virtual_paths_reject_everything_but_normalized_relative_paths() {
         assert!(VirtualPath::new(path).is_err(), "{path:?}");
     }
 }
-use std::fs;
-
-use crate::tests::temporary_test_root;
-use crate::{
-    MemorySourceTree, PackageByteSource, TlpdbIndex, VirtualPath, hydrate_lock, resolve,
-    scan_source,
-};
 
 #[test]
 fn cached_requests_are_resolved_again_when_new_files_disambiguate_them() {
@@ -142,12 +135,7 @@ fn cached_requests_are_resolved_again_when_new_files_disambiguate_them() {
             fs::write(path, bytes).unwrap();
         }
     }
-    let mut tree = MemorySourceTree::default();
-    tree.insert(
-        VirtualPath::new("main.tex").unwrap(),
-        br"\usepackage{alpha}",
-    );
-    let mut lock = scan_source(&tree, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut lock = scan_main(br"\usepackage{alpha}");
     resolve(&mut lock, &index);
     hydrate_lock(
         &mut lock,

@@ -1,4 +1,4 @@
-use super::{make_test_tree_writable, temporary_test_root};
+use super::{make_test_tree_writable, scan_main, temporary_test_root};
 use crate::{
     MemorySourceTree, PackageByteSource, PackageRegistry, TlpdbIndex, VirtualPath, hydrate_lock,
     require_runtime, resolve, scan_source, validate_lock,
@@ -20,11 +20,7 @@ fn index() -> TlpdbIndex {
 #[test]
 fn data_closures_follow_contents_across_categories_and_exclude_installers_and_bins() {
     let index = index();
-    let mut lock = scan_source(
-        &source(br"\usepackage{alpha}"),
-        VirtualPath::new("main.tex").unwrap(),
-    )
-    .unwrap();
+    let mut lock = scan_main(br"\usepackage{alpha}");
     resolve(&mut lock, &index);
     validate_lock(&lock).unwrap();
     assert_eq!(
@@ -99,11 +95,7 @@ fn ambiguous_literal_inputs_fail_without_picking_an_owner_or_basename_path() {
         let metadata =
             format!("{METADATA}\nname other\ncategory Package\nrunfiles size=1\n RELOC/{file}\n");
         let index = TlpdbIndex::parse(&metadata, Path::new("tlpkg/texlive.tlpdb"));
-        let mut lock = scan_source(
-            &source(br"\input amstex"),
-            VirtualPath::new("main.tex").unwrap(),
-        )
-        .unwrap();
+        let mut lock = scan_main(br"\input amstex");
         resolve(&mut lock, &index);
         assert!(crate::fail_on_unresolved_packages(&lock).is_err());
         assert!(lock.closure.is_empty());
@@ -113,18 +105,10 @@ fn ambiguous_literal_inputs_fail_without_picking_an_owner_or_basename_path() {
         " RELOC/tex/amstex/amstex.tex\n RELOC/tex/other/amstex.tex",
     );
     let index = TlpdbIndex::parse(&metadata, Path::new("tlpkg/texlive.tlpdb"));
-    let mut lock = scan_source(
-        &source(br"\input amstex"),
-        VirtualPath::new("main.tex").unwrap(),
-    )
-    .unwrap();
+    let mut lock = scan_main(br"\input amstex");
     resolve(&mut lock, &index);
     assert!(crate::fail_on_unresolved_packages(&lock).is_err());
-    let mut exact = scan_source(
-        &source(br"\input{tex/amstex/amstex.tex}"),
-        VirtualPath::new("main.tex").unwrap(),
-    )
-    .unwrap();
+    let mut exact = scan_main(br"\input{tex/amstex/amstex.tex}");
     resolve(&mut exact, &index);
     assert!(exact.unresolved.is_empty());
     assert_eq!(exact.closure[0].runtime_requests, ["tex/amstex/amstex.tex"]);
@@ -187,7 +171,7 @@ fn plain_input_hydrates_cross_provider_inputs_and_data_dependencies() {
 #[test]
 fn source_scanning_hashes_legacy_bytes_without_reinterpreting_filenames() {
     let bytes = b"\\usepackage{alpha}\n% caf\xe9\ntext \xe9\n";
-    let lock = scan_source(&source(bytes), VirtualPath::new("main.tex").unwrap()).unwrap();
+    let lock = scan_main(bytes);
     assert_eq!(lock.packages[0].name, "alpha");
     assert_eq!(lock.sources[0].digest, crate::digest_bytes(bytes));
     let mut tree = source(b"\\input{caf\xe9}\n");
@@ -211,11 +195,7 @@ fn missing_literal_input_cannot_be_marked_hydrated_or_succeed_on_retry() {
     let directory = root.join("texmf-dist/tex/amstex");
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join("extra.tex"), b"% other provider file").unwrap();
-    let mut lock = scan_source(
-        &source(br"\input amstex"),
-        VirtualPath::new("main.tex").unwrap(),
-    )
-    .unwrap();
+    let mut lock = scan_main(br"\input amstex");
     resolve(&mut lock, &index);
     for _ in 0..2 {
         let error = hydrate_lock(
@@ -312,11 +292,7 @@ fn packages_no_provider_ships_stay_unresolved_without_blocking_the_lock() {
     // arXiv 2312.00752 loads its venue style only in a branch an `\iftoggle`
     // never takes; TeX Live builds it, so the lock must not refuse it.
     let index = TlpdbIndex::parse(METADATA, Path::new("tlpkg/texlive.tlpdb"));
-    let mut lock = scan_source(
-        &source(br"\iftoggle{arxiv}{}{\usepackage{colm2024_conference}}"),
-        VirtualPath::new("main.tex").unwrap(),
-    )
-    .unwrap();
+    let mut lock = scan_main(br"\iftoggle{arxiv}{}{\usepackage{colm2024_conference}}");
     resolve(&mut lock, &index);
     assert!(crate::fail_on_unresolved_packages(&lock).is_ok());
     assert_eq!(
@@ -348,15 +324,11 @@ fn a_lock_keeps_the_order_in_which_requests_and_dependents_were_found() {
         "name extra\ncategory Package\ndepend shared\nrunfiles size=1\n RELOC/tex/latex/extra/extra.sty\n",
     );
     let index = TlpdbIndex::parse(metadata, Path::new("tlpkg/texlive.tlpdb"));
-    let mut lock = scan_source(
-        &source(
-            br"\usepackage{zeta,alpha,zeta}
+    let mut lock = scan_main(
+        br"\usepackage{zeta,alpha,zeta}
 \setmainfont{Demo}\tcbuselibrary{demo}\includegraphics{picture}
 \input{second}\input{first}\input{second}",
-        ),
-        VirtualPath::new("main.tex").unwrap(),
-    )
-    .unwrap();
+    );
     let order = |lock: &crate::LockFile| {
         lock.closure
             .iter()

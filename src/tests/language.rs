@@ -1,8 +1,9 @@
-use super::{make_test_tree_writable, make_test_writable, temporary_test_root};
+use super::{
+    assert_schema, make_test_tree_writable, make_test_writable, scan_main, temporary_test_root,
+};
 use crate::{
-    FileManifest, LANGUAGES_SCHEMA, LanguageManifest, MemorySourceTree, PackageByteSource,
-    PackageRegistry, TlpdbIndex, VirtualPath, export_file_manifest, hydrate_lock,
-    require_languages, resolve, scan_source,
+    FileManifest, LANGUAGES_SCHEMA, LanguageManifest, PackageByteSource, PackageRegistry,
+    TlpdbIndex, export_file_manifest, hydrate_lock, require_languages, resolve,
 };
 use std::{fs, path::Path};
 
@@ -35,12 +36,6 @@ fn new_artifact_goldens_remain_bound_to_registry_and_lock() {
     assert!(serde_json::from_value::<LanguageManifest>(json).is_err());
 }
 
-fn scanned() -> crate::LockFile {
-    let mut tree = MemorySourceTree::default();
-    tree.insert(VirtualPath::new("main.tex").unwrap(), br"\relax");
-    scan_source(&tree, VirtualPath::new("main.tex").unwrap()).unwrap()
-}
-
 #[test]
 fn comma_separated_patterns_and_exceptions_are_all_required() {
     let metadata = METADATA
@@ -48,7 +43,7 @@ fn comma_separated_patterns_and_exceptions_are_all_required() {
         .replace("file_exceptions=hyph-demo.hyp.txt", "file_exceptions=hyph-demo.hyp.txt,hyph-second.hyp.txt")
         .replace(" texmf-dist/tex/generic/hyph-demo/hyph-demo.hyp.txt", " texmf-dist/tex/generic/hyph-demo/hyph-demo.hyp.txt\n texmf-dist/tex/generic/hyph-demo/hyph-second.pat.txt\n texmf-dist/tex/generic/hyph-demo/hyph-second.hyp.txt");
     let index = TlpdbIndex::try_parse(&metadata, Path::new("tlpkg/texlive.tlpdb")).unwrap();
-    let mut lock = scanned();
+    let mut lock = scan_main(br"\relax");
     let manifest = require_languages(&mut lock, &index, &["demo".into()]).unwrap();
     let declaration = &manifest.languages[0].declaration;
     assert_eq!(
@@ -95,7 +90,7 @@ fn comma_separated_patterns_and_exceptions_are_all_required() {
 #[test]
 fn language_aliases_pin_declared_data_and_transitive_providers() {
     let index = TlpdbIndex::try_parse(METADATA, Path::new("tlpkg/texlive.tlpdb")).unwrap();
-    let mut lock = scanned();
+    let mut lock = scan_main(br"\relax");
     resolve(&mut lock, &index);
     let manifest = require_languages(
         &mut lock,
@@ -139,7 +134,7 @@ fn language_aliases_pin_declared_data_and_transitive_providers() {
 #[test]
 fn language_requests_fail_transactionally_on_missing_ambiguous_or_changed_inputs() {
     let index = TlpdbIndex::try_parse(METADATA, Path::new("tlpkg/texlive.tlpdb")).unwrap();
-    let mut lock = scanned();
+    let mut lock = scan_main(br"\relax");
     resolve(&mut lock, &index);
     let before = serde_json::to_value(&lock).unwrap();
     for name in ["absent", "DEMO", "../demo", ""] {
@@ -223,7 +218,7 @@ fn add_hyphen_parser_checks_metadata_and_retains_optional_and_quoted_fields() {
 fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
     let root = temporary_test_root("language-files");
     let index = TlpdbIndex::try_parse(METADATA, Path::new("tlpkg/texlive.tlpdb")).unwrap();
-    let mut lock = scanned();
+    let mut lock = scan_main(br"\relax");
     resolve(&mut lock, &index);
     require_languages(&mut lock, &index, &["demo".into()]).unwrap();
     for provider in &lock.closure {
@@ -250,10 +245,10 @@ fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
         environment.languages,
         index.resolve_languages(&["demo".into()]).unwrap().languages
     );
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../schemas/pqty.env.schema.json")).unwrap();
-    jsonschema::draft202012::validate(&schema, &serde_json::to_value(&environment).unwrap())
-        .unwrap();
+    assert_schema(
+        include_str!("../../schemas/pqty.env.schema.json"),
+        &environment,
+    );
     let mut changed = restored.clone();
     changed
         .closure
@@ -268,16 +263,18 @@ fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
             .unwrap()
             .fingerprint
     );
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../schemas/pqty.lock.schema.json")).unwrap();
-    jsonschema::draft202012::validate(&schema, &serde_json::to_value(&restored).unwrap()).unwrap();
+    assert_schema(
+        include_str!("../../schemas/pqty.lock.schema.json"),
+        &restored,
+    );
     let manifest = export_file_manifest(&lock, &store).unwrap();
     manifest.validate(&lock).unwrap();
     assert_eq!(manifest.files.len(), 4);
     assert!(manifest.files.iter().all(|file| file.size == 35));
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../schemas/pqty.files.schema.json")).unwrap();
-    jsonschema::draft202012::validate(&schema, &serde_json::to_value(&manifest).unwrap()).unwrap();
+    assert_schema(
+        include_str!("../../schemas/pqty.files.schema.json"),
+        &manifest,
+    );
     let round_trip: FileManifest =
         serde_json::from_value(serde_json::to_value(&manifest).unwrap()).unwrap();
     round_trip.validate(&lock).unwrap();
@@ -325,7 +322,7 @@ fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
 #[test]
 fn incomplete_language_closures_do_not_expand_and_ambiguous_files_fail() {
     let index = TlpdbIndex::parse(METADATA, Path::new("tlpkg/texlive.tlpdb"));
-    let mut lock = scanned();
+    let mut lock = scan_main(br"\relax");
     require_languages(&mut lock, &index, &["demo".into()]).unwrap();
     assert_eq!(crate::registry::locked_languages(&lock).unwrap(), []);
     let declaration = index
