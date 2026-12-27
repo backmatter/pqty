@@ -428,30 +428,22 @@ mod tests {
 
     use super::default_cache_dir_from;
     use crate::store::MetadataCachePolicy;
+    use crate::tests::{http_response, serve};
 
-    /// Answer each connection with the next canned response.
-    fn serve(responses: Vec<&'static [u8]>) -> (String, std::thread::JoinHandle<()>) {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = std::thread::spawn(move || {
-            for response in responses {
-                let (mut socket, _) = listener.accept().unwrap();
-                let mut request = [0_u8; 4096];
-                assert!(socket.read(&mut request).unwrap() > 0);
-                socket.write_all(response).unwrap();
-            }
-        });
-        (format!("http://{address}/tlnet/tlpkg/texlive.tlpdb"), task)
+    fn serve_metadata(responses: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {
+        let connections = responses.len();
+        let mut responses = responses.into_iter();
+        let (url, task) = serve(connections, move |_| responses.next().unwrap());
+        (format!("{url}/tlnet/tlpkg/texlive.tlpdb"), task)
     }
 
     #[test]
     fn registry_metadata_retries_a_transient_failure_of_the_package_host() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("cache");
-        let (url, task) = serve(vec![
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nname cm\n\n",
+        let (url, task) = serve_metadata(vec![
+            http_response("503 Service Unavailable", b""),
+            http_response("200 OK", b"name cm\n\n"),
         ]);
         let cached =
             super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
@@ -463,9 +455,9 @@ mod tests {
     fn registry_metadata_that_did_not_change_is_read_from_the_cache() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("cache");
-        let (url, task) = serve(vec![
-            b"HTTP/1.1 200 OK\r\nETag: \"a\"\r\nContent-Length: 9\r\nConnection: close\r\n\r\nname cm\n\n",
-            b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n",
+        let (url, task) = serve_metadata(vec![
+            http_response("200 OK\r\nETag: \"a\"", b"name cm\n\n"),
+            http_response("304 Not Modified", b""),
         ]);
         for _ in 0..2 {
             let cached =
@@ -479,9 +471,8 @@ mod tests {
     fn registry_metadata_gives_up_after_three_attempts_and_names_the_url() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let unavailable: &[u8] =
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let (url, task) = serve(vec![unavailable; 3]);
+        let unavailable = http_response("503 Service Unavailable", b"");
+        let (url, task) = serve_metadata(vec![unavailable; 3]);
         let error = super::fetch_tlpdb(&url, root, MetadataCachePolicy::Revalidate, true)
             .unwrap_err()
             .to_string();
@@ -497,9 +488,7 @@ mod tests {
     fn registry_metadata_does_not_retry_a_permanent_failure() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let (url, task) = serve(vec![
-            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        ]);
+        let (url, task) = serve_metadata(vec![http_response("404 Not Found", b"")]);
         let error = super::fetch_tlpdb(&url, root, MetadataCachePolicy::Revalidate, true)
             .unwrap_err()
             .to_string();

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256, Sha512};
 
-use super::{assert_schema, scan_main};
+use super::{assert_schema, http_response, scan_main, serve, tar_xz};
 use crate::publish::{BuildReport, TexliveImport, build, check, sign};
 use crate::registry::SigningKey;
 use crate::store::ArtifactCache;
@@ -82,20 +82,11 @@ impl Fixture {
     }
 
     fn texlive(&mut self, name: &str, version: &str, files: &[(&str, &str)]) {
-        let mut tar = tar::Builder::new(Vec::new());
-        for (file, text) in files {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(text.len() as u64);
-            header.set_mode(0o644);
-            tar.append_data(
-                &mut header,
-                format!("tex/latex/{name}/{file}"),
-                text.as_bytes(),
-            )
-            .unwrap();
-        }
-        let mut bytes = Vec::new();
-        lzma_rs::xz_compress(&mut tar.into_inner().unwrap().as_slice(), &mut bytes).unwrap();
+        let entries = files
+            .iter()
+            .map(|(file, text)| (format!("tex/latex/{name}/{file}"), text.as_bytes()))
+            .collect::<Vec<_>>();
+        let bytes = tar_xz(&entries);
         let checksum = hex::encode(Sha512::digest(&bytes));
         self.cache().seed(
             name,
@@ -706,29 +697,14 @@ fn libraries_and_fonts_are_found_by_name_and_missing_fonts_are_reported() {
 
 /// Serve a directory over loopback HTTP from a detached thread until the test
 /// process exits.
-fn serve(directory: PathBuf) -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for socket in listener.incoming() {
-            let mut socket = socket.unwrap();
-            let mut request = [0_u8; 4096];
-            let length = socket.read(&mut request).unwrap_or(0);
-            let request = String::from_utf8_lossy(&request[..length]).into_owned();
-            let path = request.split_whitespace().nth(1).unwrap_or("/");
-            let (status, body) = match fs::read(directory.join(path.trim_start_matches('/'))) {
-                Ok(body) => ("200 OK", body),
-                Err(_) => ("404 Not Found", Vec::new()),
-            };
-            let _ = write!(
-                socket,
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = socket.write_all(&body);
+fn serve_directory(directory: PathBuf) -> String {
+    let (url, _) = serve(usize::MAX, move |path| {
+        match fs::read(directory.join(path.trim_start_matches('/'))) {
+            Ok(body) => http_response("200 OK", &body),
+            Err(_) => http_response("404 Not Found", b""),
         }
     });
-    format!("http://{address}")
+    url
 }
 
 #[test]
@@ -738,7 +714,7 @@ fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
     let path = fixture.output().join("registry.json");
     let unsigned = fs::read_to_string(&path).unwrap();
     sign(&fixture.output(), &signer(), NOW).unwrap();
-    let url = serve(fixture.output());
+    let url = serve_directory(fixture.output());
     let online = client(&url, fixture.root.path(), false).unwrap();
     let selected = requests(&["venue@2025"]);
     let error = message(
@@ -799,7 +775,7 @@ fn tampered_unsigned_and_outdated_indexes_are_refused() {
     fixture.publish(SNAPSHOT).unwrap();
     let path = fixture.output().join("registry.json");
     let unsigned = fs::read_to_string(&path).unwrap();
-    let url = serve(fixture.output());
+    let url = serve_directory(fixture.output());
     let fresh = |name: &str, now| {
         client_at(&url, &fixture.root.path().join(name), false, now)
             .unwrap()

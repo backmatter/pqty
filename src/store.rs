@@ -459,7 +459,7 @@ mod tests {
     use crate::store::{
         MetadataCachePolicy, PackageByteSource, RegistryRequest, fetch_tlpdb, provider_bytes,
     };
-    use crate::tests::{make_test_writable, scan_main};
+    use crate::tests::{make_test_writable, scan_main, tar_bytes, tar_xz};
     use crate::{DEFAULT_TLNET, MAX_ARCHIVE_ENTRY_BYTES};
     use sha2::{Digest as _, Sha256};
     use std::fs;
@@ -467,20 +467,6 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Barrier};
     use std::thread;
-
-    fn tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut builder = tar::Builder::new(Vec::new());
-        for (path, bytes) in entries {
-            let mut header = tar::Header::new_gnu();
-            header.set_mode(0o644);
-            header.set_size(bytes.len() as u64);
-            header.set_cksum();
-            builder
-                .append_data(&mut header, path, Cursor::new(*bytes))
-                .unwrap();
-        }
-        builder.into_inner().unwrap()
-    }
 
     fn tar_bytes_with_directory(directory: &str, path: &str, bytes: &[u8]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
@@ -596,12 +582,10 @@ mod tests {
         let cache = root.join("cache");
         fs::create_dir_all(&cache).unwrap();
         let runfile = "tex/latex/demo/demo.sty";
-        let tar = tar_bytes(&[
+        let compressed = tar_xz(&[
             (runfile, b"% demo"),
             ("tex/latex/ignored/ignored.sty", b"ignored"),
         ]);
-        let mut compressed = Vec::new();
-        lzma_rs::xz_compress(&mut Cursor::new(tar), &mut compressed).unwrap();
         let checksum = hex::encode(Sha512::digest(&compressed));
         let cached = crate::store::container::container_cache_path(&cache, "demo", &checksum);
         fs::write(&cached, &compressed).unwrap();
@@ -704,9 +688,7 @@ mod tests {
         let mut metadata = String::new();
         for (name, bytes) in packages {
             let runfile = format!("tex/latex/{name}/{name}.sty");
-            let tar = tar_bytes(&[(&runfile, bytes)]);
-            let mut compressed = Vec::new();
-            lzma_rs::xz_compress(&mut Cursor::new(tar), &mut compressed).unwrap();
+            let compressed = tar_xz(&[(&runfile, bytes)]);
             let checksum = hex::encode(Sha512::digest(&compressed));
             let cached = crate::store::container::container_cache_path(&cache, name, &checksum);
             fs::write(cached, &compressed).unwrap();

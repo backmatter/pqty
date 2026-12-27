@@ -481,6 +481,7 @@ mod tests {
     use sha2::{Digest as _, Sha256};
 
     use super::*;
+    use crate::tests::{http_response, serve, tar_xz};
 
     struct Download {
         root: tempfile::TempDir,
@@ -574,12 +575,7 @@ mod tests {
             }
         });
         let tar = tar_gz(tar::EntryType::Regular, "kit/demo.sty", b"% demo");
-        let mut plain = Vec::new();
-        flate2::read::GzDecoder::new(tar.as_slice())
-            .read_to_end(&mut plain)
-            .unwrap();
-        let mut xz = Vec::new();
-        lzma_rs::xz_compress(&mut plain.as_slice(), &mut xz).unwrap();
+        let xz = tar_xz(&[("kit/demo.sty", b"% demo")]);
         for (format, bytes, member) in [
             (ArtifactFormat::File, b"% demo".to_vec(), "demo.sty"),
             (ArtifactFormat::Zip, zip, "kit/demo.sty"),
@@ -672,27 +668,9 @@ mod tests {
 
     #[test]
     fn a_download_its_author_removed_or_replaced_says_what_to_do() {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let host = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            for socket in listener.incoming() {
-                let mut socket = socket.unwrap();
-                let mut request = String::new();
-                let mut reader = BufReader::new(socket.try_clone().unwrap());
-                while reader.read_line(&mut request).unwrap() > 2 {}
-                let answer = if request.starts_with("GET /gone") {
-                    "404 Not Found\r\nContent-Length: 0\r\n\r\n"
-                } else {
-                    "200 OK\r\nContent-Length: 8\r\n\r\n% longer"
-                };
-                write!(
-                    socket,
-                    "HTTP/1.1 {}",
-                    answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)
-                )
-                .unwrap();
-            }
+        let (host, _) = serve(usize::MAX, |path| match path {
+            "/gone" => http_response("404 Not Found", b""),
+            _ => http_response("200 OK", b"% longer"),
         });
         let mut download = Download::new(ArtifactFormat::File, b"% demo", &[(STYLE, "demo.sty")]);
         download.artifact.urls = vec![format!("{host}/gone"), format!("{host}/replaced")];
