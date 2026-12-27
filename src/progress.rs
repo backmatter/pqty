@@ -287,13 +287,13 @@ fn human_plan_message(
     match (bytes_total, bytes_cached, bytes_to_download) {
         (Some(total), Some(_), Some(0)) => format!(
             "{label}: {} ({}) cached",
-            count_noun(items_total, "item", "items"),
+            items(items_total),
             human_bytes(total),
         ),
         (Some(total), Some(cached), Some(download)) => format!(
             "{label}: {} to download across {}; {} of {} cached",
             human_bytes(download),
-            count_noun(items_total.saturating_sub(items_cached), "item", "items"),
+            items(items_total.saturating_sub(items_cached)),
             human_bytes(cached),
             human_bytes(total)
         ),
@@ -301,8 +301,8 @@ fn human_plan_message(
     }
 }
 
-fn count_noun(count: usize, singular: &str, plural: &str) -> String {
-    format!("{count} {}", if count == 1 { singular } else { plural })
+fn items(count: usize) -> String {
+    format!("{count} item{}", if count == 1 { "" } else { "s" })
 }
 
 fn bytes_per_second(bytes: u64, elapsed_millis: u64) -> u64 {

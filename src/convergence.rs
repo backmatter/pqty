@@ -1,8 +1,9 @@
 use crate::{
     BTreeMap, BTreeSet, CONVERGENCE_REPORT_SCHEMA, ConvergenceReport, ConvergenceStatus,
     ConvergenceUnresolvedReason, InputTrace, LockFile, ObservedInput, PackageByteSource,
-    PackageRegistry, Path, PqtyError, ResolvedEnvironment, ResourceKind, UnresolvedTraceInput,
-    add_trace_providers, font_filename_is_case_folded, hydrate_lock, normalize_trace_path,
+    PackageRegistry, Path, PqtyError, ResolvedEnvironment, ResourceKind, TraceReport,
+    UnresolvedTraceInput, add_trace_providers, font_filename_is_case_folded, hydrate_lock,
+    normalize_trace_path,
 };
 
 /// Extend an exact lock with package inputs observed at runtime.
@@ -24,11 +25,15 @@ pub fn converge_trace(
     source: &PackageByteSource,
     store_dir: &Path,
 ) -> Result<ConvergenceReport, PqtyError> {
-    if let Some(report) = stable_convergence_report(lock, trace)? {
-        return Ok(report);
-    }
     let previous_environment = ResolvedEnvironment::from_lock(lock)?;
     let initial = previous_environment.reconcile_trace(trace)?;
+    if initial.missing.is_empty() {
+        return Ok(unchanged_report(
+            ConvergenceStatus::Stable,
+            initial,
+            Vec::new(),
+        ));
+    }
 
     validate_convergence_registry(lock, index)?;
     let locked_providers = lock
@@ -40,22 +45,13 @@ pub fn converge_trace(
         resolve_missing_inputs(index, &initial.missing, &locked_providers);
 
     if !unresolved.is_empty() {
-        return Ok(ConvergenceReport {
-            schema: CONVERGENCE_REPORT_SCHEMA.to_string(),
-            status: ConvergenceStatus::Unresolved,
-            previous_environment_fingerprint: previous_environment.fingerprint.clone(),
-            environment_fingerprint: previous_environment.fingerprint,
-            added_providers: Vec::new(),
-            matched: initial.matched,
+        return Ok(unchanged_report(
+            ConvergenceStatus::Unresolved,
+            initial,
             unresolved,
-            ignored: initial.ignored,
-        });
+        ));
     }
 
-    let previous_providers = locked_providers
-        .into_iter()
-        .map(ToString::to_string)
-        .collect::<BTreeSet<_>>();
     let mut candidate_lock = lock.clone();
     add_trace_providers(&mut candidate_lock, index, providers);
     hydrate_lock(&mut candidate_lock, index, source, store_dir)?;
@@ -71,23 +67,18 @@ pub fn converge_trace(
             .into_iter()
             .map(|input| provider_did_not_satisfy(index, input))
             .collect();
-        return Ok(ConvergenceReport {
-            schema: CONVERGENCE_REPORT_SCHEMA.to_string(),
-            status: ConvergenceStatus::Unresolved,
-            previous_environment_fingerprint: previous_environment.fingerprint.clone(),
-            environment_fingerprint: previous_environment.fingerprint,
-            added_providers: Vec::new(),
-            matched: initial.matched,
+        return Ok(unchanged_report(
+            ConvergenceStatus::Unresolved,
+            initial,
             unresolved,
-            ignored: initial.ignored,
-        });
+        ));
     }
 
     let added_providers = candidate_lock
         .closure
         .iter()
         .map(|entry| entry.provider.clone())
-        .filter(|provider| !previous_providers.contains(provider))
+        .filter(|provider| !locked_providers.contains(provider.as_str()))
         .collect();
     let report = ConvergenceReport {
         schema: CONVERGENCE_REPORT_SCHEMA.to_string(),
@@ -197,21 +188,29 @@ pub(crate) fn stable_convergence_report(
     lock: &LockFile,
     trace: &InputTrace,
 ) -> Result<Option<ConvergenceReport>, PqtyError> {
-    let environment = ResolvedEnvironment::from_lock(lock)?;
-    let reconciled = environment.reconcile_trace(trace)?;
-    if !reconciled.missing.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(ConvergenceReport {
+    let reconciled = ResolvedEnvironment::from_lock(lock)?.reconcile_trace(trace)?;
+    Ok(reconciled
+        .missing
+        .is_empty()
+        .then(|| unchanged_report(ConvergenceStatus::Stable, reconciled, Vec::new())))
+}
+
+/// The report of a trace that leaves the lock as it is.
+fn unchanged_report(
+    status: ConvergenceStatus,
+    reconciled: TraceReport,
+    unresolved: Vec<UnresolvedTraceInput>,
+) -> ConvergenceReport {
+    ConvergenceReport {
         schema: CONVERGENCE_REPORT_SCHEMA.to_string(),
-        status: ConvergenceStatus::Stable,
-        previous_environment_fingerprint: environment.fingerprint.clone(),
-        environment_fingerprint: environment.fingerprint,
+        status,
+        previous_environment_fingerprint: reconciled.environment_fingerprint.clone(),
+        environment_fingerprint: reconciled.environment_fingerprint,
         added_providers: Vec::new(),
         matched: reconciled.matched,
-        unresolved: Vec::new(),
+        unresolved,
         ignored: reconciled.ignored,
-    }))
+    }
 }
 
 pub(crate) fn trace_provider_candidates<'a>(
@@ -234,8 +233,7 @@ pub(crate) fn trace_provider_candidates<'a>(
     }
     let (mut candidate, mut providers) = if let Some(path) = input.resolved.as_deref() {
         let normalized = normalize_trace_path(path);
-        let providers = index.providers_of_path(&normalized);
-        (normalized, providers)
+        (normalized.to_string(), index.providers_of_path(normalized))
     } else {
         let request = input.requested.replace('\\', "/");
         let providers = index.providers_of_file(&request);

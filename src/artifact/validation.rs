@@ -58,8 +58,8 @@ pub fn validate_lock(lock: &LockFile) -> Result<(), PqtyError> {
 
     let registry_ids = validate_registries(lock)?;
     validate_registry_protocol(lock)?;
-    let providers = validate_provider_records(lock, &registry_ids)?;
-    validate_provider_graph(lock, &providers)?;
+    validate_provider_records(lock, &registry_ids)?;
+    validate_provider_graph(lock)?;
     validate_resolved_consumer_requirements(lock)?;
     validate_resolution_requests(lock)?;
     if lock.stage == LockStage::Resolved {
@@ -261,10 +261,10 @@ fn validate_registry_protocol(lock: &LockFile) -> Result<(), PqtyError> {
     Ok(())
 }
 
-fn validate_provider_records<'a>(
-    lock: &'a LockFile,
+fn validate_provider_records(
+    lock: &LockFile,
     registry_ids: &BTreeSet<&str>,
-) -> Result<BTreeSet<&'a str>, PqtyError> {
+) -> Result<(), PqtyError> {
     let mut providers = BTreeSet::new();
     for entry in &lock.closure {
         validate_provider_identifier(&entry.provider, "provider")?;
@@ -341,25 +341,19 @@ fn validate_provider_records<'a>(
             validate_portable_path(request, "provider runtime request")?;
         }
     }
-    Ok(providers)
+    Ok(())
 }
 
-fn validate_provider_graph(lock: &LockFile, providers: &BTreeSet<&str>) -> Result<(), PqtyError> {
+fn validate_provider_graph(lock: &LockFile) -> Result<(), PqtyError> {
+    let by_provider = closure_by_provider(lock);
     for entry in &lock.closure {
         for dependency in &entry.dependencies {
-            if dependency == &entry.provider || !providers.contains(dependency.as_str()) {
-                return Err(PqtyError::Usage(format!(
-                    "provider {} has invalid dependency edge to {}",
-                    entry.provider, dependency
-                )));
-            }
-            let Some(dependent) = lock
-                .closure
-                .iter()
-                .find(|candidate| candidate.provider == *dependency)
+            let Some(dependent) = by_provider
+                .get(dependency.as_str())
+                .filter(|_| *dependency != entry.provider)
             else {
                 return Err(PqtyError::Usage(format!(
-                    "provider {} has an absent dependency {}",
+                    "provider {} has invalid dependency edge to {}",
                     entry.provider, dependency
                 )));
             };
@@ -371,7 +365,7 @@ fn validate_provider_graph(lock: &LockFile, providers: &BTreeSet<&str>) -> Resul
             }
         }
         for parent in &entry.requested_by {
-            if !providers.contains(parent.as_str()) {
+            if !by_provider.contains_key(parent.as_str()) {
                 return Err(PqtyError::Usage(format!(
                     "provider {} was requested by absent provider {}",
                     entry.provider, parent
@@ -634,7 +628,7 @@ pub(crate) fn validate_trace(trace: &InputTrace) -> Result<(), PqtyError> {
         validate_sha256_colon(fingerprint, "trace environment fingerprint")?;
     }
     for input in &trace.inputs {
-        if input.requested.is_empty() || input.requested.chars().any(char::is_control) {
+        if invalid_artifact_text(&input.requested) {
             return Err(PqtyError::Usage(
                 "trace requested name cannot be empty or contain control characters".to_string(),
             ));
@@ -738,7 +732,6 @@ pub(crate) fn validate_portable_path(value: &str, label: &str) -> Result<(), Pqt
     let drive_letter = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
     let invalid = value.is_empty()
         || value.starts_with('/')
-        || value.starts_with("//")
         || drive_letter
         || value.contains('\\')
         || value.chars().any(char::is_control)

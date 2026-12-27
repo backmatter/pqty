@@ -99,6 +99,15 @@ fn virtual_path_deserialization_preserves_confinement() {
         "project/main.tex"
     );
 }
+
+#[test]
+fn virtual_paths_reject_everything_but_normalized_relative_paths() {
+    for path in [
+        "../a", "a/../b", "/a", "C:/a", r"C:\a", "a//b", "a/", "./a", "",
+    ] {
+        assert!(VirtualPath::new(path).is_err(), "{path:?}");
+    }
+}
 use std::fs;
 
 use crate::tests::temporary_test_root;
