@@ -117,8 +117,8 @@ pub use artifact::{
 };
 pub(crate) use artifact::{
     atomic_write, closure_by_provider, fail_on_unresolved_packages, font_filename_is_case_folded,
-    invalid_artifact_text, json_document, lowercase_hex, normalize_trace_path, resource_kind,
-    unique_sibling, usable_parent, validate_provider_identifier, validate_tds_path,
+    invalid_artifact_text, json_document, lowercase_hex, non_local_requests, normalize_trace_path,
+    resource_kind, unique_sibling, usable_parent, validate_provider_identifier, validate_tds_path,
     write_creating_parent,
 };
 

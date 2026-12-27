@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
 
 use crate::registry::model::{IndexPackage, PackageRegistry};
 use crate::registry::tlpdb::TlpdbIndex;
 use crate::{
-    BibliographyKind, ConsumerRequirements, LOCK_SCHEMA, LOCK_SCHEMA_V2, Location, LockFile,
-    LockStage, PackageSource, PackageSourceKind, PqtyError, RegistryKind, ResolvedPackage,
-    UnresolvedRecord, normalize_runfile, validate_provider_identifier, validate_tds_path,
+    ConsumerRequirements, LOCK_SCHEMA, LOCK_SCHEMA_V2, LockFile, LockStage, PackageSource,
+    PackageSourceKind, PqtyError, RegistryKind, ResolvedPackage, UnresolvedRecord,
+    non_local_requests, normalize_runfile, validate_provider_identifier, validate_tds_path,
 };
 
 pub(crate) fn resolved_from(index: &impl PackageRegistry, provider: &str) -> ResolvedPackage {
@@ -58,6 +57,37 @@ pub(crate) fn resolved_from(index: &impl PackageRegistry, provider: &str) -> Res
     }
 }
 
+/// Take or create the closure entry of a provider that is required directly.
+fn require_provider<'a>(
+    index: &impl PackageRegistry,
+    closure: &'a mut BTreeMap<String, ResolvedPackage>,
+    queue: &mut VecDeque<String>,
+    provider: &str,
+) -> &'a mut ResolvedPackage {
+    if !queue.iter().any(|queued| queued == provider) {
+        queue.push_back(provider.to_string());
+    }
+    let entry = closure
+        .entry(provider.to_string())
+        .or_insert_with(|| resolved_from(index, provider));
+    entry.direct = true;
+    entry
+}
+
+/// Require a provider for one of its runtime files.
+pub(super) fn require_file(
+    index: &impl PackageRegistry,
+    closure: &mut BTreeMap<String, ResolvedPackage>,
+    queue: &mut VecDeque<String>,
+    provider: &str,
+    file: String,
+) {
+    let entry = require_provider(index, closure, queue, provider);
+    if !entry.runtime_requests.contains(&file) {
+        entry.runtime_requests.push(file);
+    }
+}
+
 /// Resolve every non-local class, package, and bibliography-style request
 /// against a package registry.
 ///
@@ -67,58 +97,24 @@ pub(crate) fn resolved_from(index: &impl PackageRegistry, provider: &str) -> Res
 /// immediate error; call [`crate::validate_lock`] or use the higher-level CLI
 /// before treating the result as complete.
 pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
-    // The scanned manifest, paired with the file extensions each request can match.
-    let mut requests: Vec<(String, Vec<&str>, Location)> = Vec::new();
     lock.unresolved
         .retain(|item| item.kind != "package" && item.kind != "font");
-    if let Some(class) = &lock.document_class
-        && class.resolved_path.is_none()
-    {
-        requests.push((class.name.clone(), vec!["cls"], class.source.clone()));
-    }
-    for class in lock
-        .loaded_classes
-        .iter()
-        .filter(|class| class.resolved_path.is_none())
-    {
-        requests.push((class.name.clone(), vec!["cls"], class.source.clone()));
-    }
-    for package in lock
-        .packages
-        .iter()
-        .filter(|package| package.resolved_path.is_none())
-    {
-        requests.push((package.name.clone(), vec!["sty"], package.source.clone()));
-    }
-    // Bibliography styles are dependencies too: `\bibliographystyle{plain}`
-    // needs plain.bst in the closure so a consumer needs no system .bst.
-    for bib in &lock.bibliographies {
-        if matches!(bib.kind, BibliographyKind::BibliographyStyle) && bib.resolved_path.is_none() {
-            requests.push((bib.name.clone(), vec!["bst"], bib.source.clone()));
-        }
-    }
 
     let mut closure: BTreeMap<String, ResolvedPackage> = BTreeMap::new();
     let mut queue: VecDeque<String> = VecDeque::new();
+    let mut unresolved = Vec::new();
 
-    for (name, extensions, source) in &requests {
-        let providers = index.providers_of(name, extensions);
-        match providers.as_slice() {
+    for (_, name, extension, source) in non_local_requests(lock) {
+        match index.providers_of(name, &[extension]).as_slice() {
             [provider] => {
-                let entry = closure
-                    .entry((*provider).to_string())
-                    .or_insert_with(|| resolved_from(index, provider));
-                entry.direct = true;
-                if !entry.satisfies.contains(name) {
-                    entry.satisfies.push(name.clone());
-                }
-                if !queue.contains(&(*provider).to_string()) {
-                    queue.push_back((*provider).to_string());
+                let entry = require_provider(index, &mut closure, &mut queue, provider);
+                if !entry.satisfies.iter().any(|satisfied| satisfied == name) {
+                    entry.satisfies.push(name.to_string());
                 }
             }
-            providers => lock.unresolved.push(UnresolvedRecord {
+            providers => unresolved.push(UnresolvedRecord {
                 kind: "package".to_string(),
-                name: name.clone(),
+                name: name.to_string(),
                 source: source.clone(),
                 candidates: providers
                     .iter()
@@ -127,6 +123,7 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
             }),
         }
     }
+    lock.unresolved.extend(unresolved);
 
     super::inputs::resolve_inputs(lock, index, &mut closure, &mut queue);
 
@@ -134,33 +131,7 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
 
     super::inputs::resolve_requests(lock, index, &mut closure, &mut queue);
 
-    // Expand tlpdb data dependencies, including TLCore and ConTeXt runfiles.
-    while let Some(provider) = queue.pop_front() {
-        let deps = closure
-            .get(&provider)
-            .map(|entry| entry.dependencies.clone())
-            .unwrap_or_default();
-        for dep in deps {
-            // Binary-only, collection, and installation providers stay outside
-            // the package-data closure.
-            if index
-                .package(&dep)
-                .is_none_or(|package| !package.belongs_to_package_layer())
-            {
-                continue;
-            }
-            if let Some(entry) = closure.get_mut(&dep) {
-                if !entry.requested_by.contains(&provider) {
-                    entry.requested_by.push(provider.clone());
-                }
-            } else {
-                let mut entry = resolved_from(index, &dep);
-                entry.requested_by.push(provider.clone());
-                closure.insert(dep.clone(), entry);
-                queue.push_back(dep);
-            }
-        }
-    }
+    expand_dependencies(index, &mut closure, &mut queue);
 
     lock.registries = index.registries();
     lock.schema = if lock
@@ -182,7 +153,6 @@ pub fn resolve(lock: &mut LockFile, index: &impl PackageRegistry) {
 ///
 /// This is deliberately engine-neutral: a caller supplies registry filenames
 /// or provider names, while pqty owns resolution, provenance, and hydration.
-/// Add explicitly requested providers or runtime files to an existing lock.
 ///
 /// # Errors
 ///
@@ -206,7 +176,7 @@ pub fn require_runtime(
 
     add_required_providers(index, providers, &mut closure, &mut queue)?;
     add_required_files(index, files, &mut closure, &mut queue)?;
-    expand_runtime_dependencies(index, &mut closure, &mut queue);
+    expand_dependencies(index, &mut closure, &mut queue);
     normalize_runtime_closure(&mut closure);
 
     lock.registries = index.registries();
@@ -244,13 +214,7 @@ fn add_required_providers(
                 "required provider is absent from the selected registry: {provider}"
             )));
         }
-        let entry = closure
-            .entry(provider.to_string())
-            .or_insert_with(|| resolved_from(index, provider));
-        entry.direct = true;
-        if !queue.contains(&provider.to_string()) {
-            queue.push_back(provider.to_string());
-        }
+        require_provider(index, closure, queue, provider);
     }
     Ok(())
 }
@@ -290,31 +254,14 @@ fn add_required_files(
                 )));
             }
         };
-        let entry = closure
-            .entry(provider.to_string())
-            .or_insert_with(|| resolved_from(index, provider));
-        entry.direct = true;
-        let request = if normalized.contains('/') {
-            normalized.clone()
-        } else {
-            Path::new(&normalized)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(&normalized)
-                .to_string()
-        };
-        if !entry.runtime_requests.contains(&request) {
-            entry.runtime_requests.push(request);
-        }
-        if !queue.contains(&provider.to_string()) {
-            queue.push_back(provider.to_string());
-        }
+        require_file(index, closure, queue, provider, normalized);
     }
     Ok(())
 }
 
-fn expand_runtime_dependencies(
-    index: &TlpdbIndex,
+/// Add what the queued providers depend on, and what those depend on.
+pub(crate) fn expand_dependencies(
+    index: &impl PackageRegistry,
     closure: &mut BTreeMap<String, ResolvedPackage>,
     queue: &mut VecDeque<String>,
 ) {
@@ -324,6 +271,8 @@ fn expand_runtime_dependencies(
             .map(|entry| entry.dependencies.clone())
             .unwrap_or_default();
         for dependency in dependencies {
+            // Binary-only, collection, and installation providers stay outside
+            // the package-data closure.
             if index
                 .package(&dependency)
                 .is_none_or(|package| !package.belongs_to_package_layer())
@@ -359,28 +308,13 @@ fn merge_consumer_requirements(
     providers: &[String],
 ) -> Result<(), PqtyError> {
     let requirements = normalized_consumer_requirements(files, providers)?;
-    for provider in requirements.providers {
-        if !lock
-            .consumer_requirements
-            .providers
-            .iter()
-            .any(|existing| existing == &provider)
-        {
-            lock.consumer_requirements.providers.push(provider);
-        }
+    let merged = &mut lock.consumer_requirements;
+    merged.providers.extend(requirements.providers);
+    merged.files.extend(requirements.files);
+    for list in [&mut merged.providers, &mut merged.files] {
+        list.sort();
+        list.dedup();
     }
-    for file in requirements.files {
-        if !lock
-            .consumer_requirements
-            .files
-            .iter()
-            .any(|existing| existing == &file)
-        {
-            lock.consumer_requirements.files.push(file);
-        }
-    }
-    lock.consumer_requirements.providers.sort();
-    lock.consumer_requirements.files.sort();
     Ok(())
 }
 

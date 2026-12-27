@@ -21,5 +21,5 @@ pub(crate) use io::{
 };
 pub(crate) use validation::{
     closure_by_provider, fail_on_unresolved_packages, invalid_artifact_text, lowercase_hex,
-    validate_provider_identifier, validate_tds_path,
+    non_local_requests, validate_provider_identifier, validate_tds_path,
 };
