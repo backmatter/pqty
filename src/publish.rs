@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::registry::{SigningKey, sign_root};
+use crate::registry::{SigningKey, basename, sign_root};
 use crate::store::{ArtifactCache, InspectedFile};
 use crate::{
     Artifact, ArtifactFormat, DocumentReference, IndexPackage, OlderRelease, PackageHistory,
@@ -1154,8 +1154,4 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>, PqtyError> {
 fn create_parent(path: &Path) -> Result<(), PqtyError> {
     let parent = crate::usable_parent(path);
     fs::create_dir_all(parent).map_err(PqtyError::io(parent))
-}
-
-fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }

@@ -96,8 +96,8 @@ those policies as one supported operation.
 - `read_lock`, `write_lock`, and `read_trace` perform bounded artifact I/O.
 - `validate_lock` accepts any valid lock stage.
 - `validate_materialized_lock` requires a complete exact lock.
-- `ResolvedEnvironment::from_lock` creates `pqty.env/v1` and its deterministic
-  environment fingerprint.
+- `ResolvedEnvironment::from_lock` creates `pqty.env/v1`, or `pqty.env/v2` for a
+  `pqty.lock/v2` lock, and its deterministic environment fingerprint.
 - `ResolvedEnvironment::reconcile_trace` compares an input trace with an exact
   environment.
 

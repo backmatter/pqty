@@ -9,7 +9,7 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
 use super::snapshot::{REGISTRY_ROOT_SCHEMA, RegistryRoot};
-use crate::PqtyError;
+use crate::{PqtyError, json_document};
 
 /// Schema of a signed registry entry point.
 pub const REGISTRY_SIGNED_SCHEMA: &str = "pqty.registry-signed/v1";
@@ -131,13 +131,11 @@ pub(crate) fn sign_root(
             signature: hex::encode(key.0.sign(&message(&signed))),
         })
         .collect();
-    let mut bytes = serde_json::to_vec_pretty(&SignedRoot {
+    json_document(&SignedRoot {
         schema: REGISTRY_SIGNED_SCHEMA.to_string(),
         signed,
         signatures,
-    })?;
-    bytes.push(b'\n');
-    Ok(bytes)
+    })
 }
 
 /// Read an entry point from the user's own disk, signed or not.

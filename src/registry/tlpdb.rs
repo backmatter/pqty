@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::registry::model::{IndexPackage, PackageRegistry};
+use crate::registry::model::{IndexPackage, PackageRegistry, basename, is_texmf_runfile};
 use crate::registry::snapshot::{RegistrySnapshot, Release, ReleaseOrigin};
 use crate::{
     MAX_CLOSURE_RUNFILES, MAX_CONTAINER_COMPRESSED_BYTES, MAX_PROVIDER_RUNFILES,
     MAX_TLPDB_EXPANDED_BYTES, MAX_TLPDB_LINE_BYTES, MAX_TLPDB_PACKAGES, MetadataCachePolicy,
-    PqtyError, Registry, RegistryKind, Selection, fetch_tlpdb, invalid_artifact_text,
-    normalize_runfile, read_bounded, tlnet_base_from_tlpdb_url, validate_provider_identifier,
-    validate_tds_path,
+    PqtyError, Registry, RegistryKind, Selection, digest_bytes, fetch_tlpdb, invalid_artifact_text,
+    lowercase_hex, normalize_runfile, read_bounded, tlnet_base_from_tlpdb_url,
+    validate_provider_identifier, validate_tds_path,
 };
 
 /// Validated, queryable index of TeX Live `texlive.tlpdb` metadata.
@@ -164,7 +164,7 @@ fn finish_tlpdb_record(
     // without installable package containers. It is not a runtime provider.
     if index_files && !current.starts_with("00texlive.") {
         index_runfiles(
-            record,
+            &record.files,
             &current,
             &mut contents.by_file,
             &mut contents.by_path,
@@ -202,10 +202,7 @@ fn validate_tlpdb_record(
         )));
     }
     if let Some(checksum) = record.container_checksum.as_deref()
-        && (checksum.len() != 128
-            || !checksum
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+        && !lowercase_hex(checksum, 128)
     {
         return Err(PqtyError::Usage(format!(
             "tlpdb provider {current} has malformed SHA-512 container checksum"
@@ -271,26 +268,23 @@ fn update_release(
 }
 
 fn index_runfiles(
-    record: &TlpdbRecord,
-    current: &str,
+    files: &[String],
+    provider: &str,
     by_file: &mut BTreeMap<String, Vec<String>>,
     by_path: &mut BTreeMap<String, Vec<String>>,
 ) {
-    for file in &record.files {
-        if !super::model::is_texmf_runfile(file) {
+    for file in files {
+        if !is_texmf_runfile(file) {
             continue;
         }
-        let (_, normalized) = normalize_runfile(file);
         by_path
-            .entry(normalized)
+            .entry(normalize_runfile(file).1)
             .or_default()
-            .push(current.to_string());
-        if let Some(base) = Path::new(file).file_name().and_then(|name| name.to_str()) {
-            by_file
-                .entry(base.to_string())
-                .or_default()
-                .push(current.to_string());
-        }
+            .push(provider.to_string());
+        by_file
+            .entry(basename(file).to_string())
+            .or_default()
+            .push(provider.to_string());
     }
 }
 
@@ -361,9 +355,7 @@ fn parse_runfile_line(
         return Ok(());
     };
     validate_tds_path(file, "tlpdb runfile")?;
-    *total_runfiles = total_runfiles
-        .checked_add(1)
-        .ok_or_else(|| PqtyError::Usage("tlpdb runfile count overflow".to_string()))?;
+    *total_runfiles += 1;
     if *total_runfiles > MAX_CLOSURE_RUNFILES {
         return Err(PqtyError::Usage(format!(
             "tlpdb contains more than {MAX_CLOSURE_RUNFILES} runfiles"
@@ -492,10 +484,7 @@ impl TlpdbIndex {
     }
 
     fn load_with_file_index(path: &Path, index_files: bool) -> Result<Self, PqtyError> {
-        let file = fs::File::open(path).map_err(|source| PqtyError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let file = fs::File::open(path).map_err(PqtyError::io(path))?;
         let bytes = read_bounded(file, MAX_TLPDB_EXPANDED_BYTES, &path.display().to_string())?;
         let text = String::from_utf8(bytes).map_err(|_| {
             PqtyError::Usage(format!(
@@ -540,7 +529,7 @@ impl TlpdbIndex {
         source: &Path,
         index_files: bool,
     ) -> Result<Self, PqtyError> {
-        let metadata_digest = format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())));
+        let metadata_digest = digest_bytes(text.as_bytes());
         let mut contents = parse_tlpdb_contents(text, index_files)?;
         normalize_provider_indexes(
             &contents.packages,
@@ -580,16 +569,7 @@ impl TlpdbIndex {
     ) -> Result<Self, PqtyError> {
         let mut releases = snapshot.packages;
         let mut suggestions = snapshot.superseded;
-        let mut selections = Vec::with_capacity(selected.len());
-        for (selection, release) in selected {
-            releases.insert(selection.package.clone(), release);
-            selections.push(selection);
-        }
-        selections.sort();
-        let chosen = selections
-            .iter()
-            .map(|selection| selection.package.clone())
-            .collect::<BTreeSet<_>>();
+        let (selections, chosen) = apply_selections(selected, &mut releases);
         let admitted = admitted_community_packages(&chosen, &releases)?;
 
         let mut packages = BTreeMap::new();
@@ -599,7 +579,7 @@ impl TlpdbIndex {
             packages.insert(name.clone(), index_package(release)?);
             let available = release.origin == ReleaseOrigin::Texlive || admitted.contains(name);
             for path in &release.files {
-                let file = path.rsplit('/').next().unwrap_or(path).to_string();
+                let file = basename(path).to_string();
                 if available {
                     by_file.entry(file).or_default().push(name.clone());
                     by_path.entry(path.clone()).or_default().push(name.clone());
@@ -657,22 +637,15 @@ impl TlpdbIndex {
     ) -> Result<Self, PqtyError> {
         let mut releases = snapshot.packages;
         releases.retain(|_, release| release.origin == ReleaseOrigin::Community);
-        let mut selections = Vec::with_capacity(selected.len());
-        for (selection, release) in selected {
+        for (selection, release) in &selected {
             if release.origin == ReleaseOrigin::Texlive {
                 return Err(PqtyError::Usage(format!(
                     "{} belongs to TeX Live, whose database already decides its version; remove it from [packages], or do not name a database",
                     selection.package
                 )));
             }
-            releases.insert(selection.package.clone(), release);
-            selections.push(selection);
         }
-        selections.sort();
-        let chosen = selections
-            .iter()
-            .map(|selection| selection.package.clone())
-            .collect::<BTreeSet<_>>();
+        let (selections, chosen) = apply_selections(selected, &mut releases);
         let admitted = admitted_community_packages(&chosen, &releases)?;
         let mut suggestions = snapshot.superseded;
         for (name, release) in &releases {
@@ -689,7 +662,7 @@ impl TlpdbIndex {
                 self.packages.insert(name.clone(), index_package(release)?);
             }
             for path in &release.files {
-                let file = path.rsplit('/').next().unwrap_or(path).to_string();
+                let file = basename(path).to_string();
                 if !available {
                     suggestions.entry(file).or_default().push(name.clone());
                     continue;
@@ -751,7 +724,7 @@ impl TlpdbIndex {
             .filter(|provider| {
                 self.packages
                     .get(provider.as_str())
-                    .is_some_and(IndexPackage::provides_package_resource)
+                    .is_some_and(IndexPackage::belongs_to_package_layer)
             })
             .map(String::as_str)
             .collect()
@@ -773,12 +746,10 @@ impl TlpdbIndex {
                 installed.contains(&texmf_root.join(placement))
             });
             package.font_maps.retain(|map_name| {
-                package.runfiles.iter().any(|runfile| {
-                    Path::new(runfile)
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        == Some(map_name)
-                })
+                package
+                    .runfiles
+                    .iter()
+                    .any(|runfile| basename(runfile) == map_name)
             });
         }
 
@@ -789,48 +760,16 @@ impl TlpdbIndex {
         for (provider, package) in &self.packages {
             digest.update(provider.as_bytes());
             for runfile in &package.runfiles {
-                let (_, normalized) = normalize_runfile(runfile);
-                digest.update(normalized.as_bytes());
-                if !super::model::is_texmf_runfile(runfile) {
-                    continue;
-                }
-                self.by_path
-                    .entry(normalized)
-                    .or_default()
-                    .push(provider.clone());
-                if let Some(base) = Path::new(runfile)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                {
-                    self.by_file
-                        .entry(base.to_string())
-                        .or_default()
-                        .push(provider.clone());
-                }
+                digest.update(normalize_runfile(runfile).1.as_bytes());
             }
+            index_runfiles(
+                &package.runfiles,
+                provider,
+                &mut self.by_file,
+                &mut self.by_path,
+            );
         }
-        let stable_providers = self
-            .packages
-            .iter()
-            .filter(|(provider, package)| {
-                !provider.ends_with("-dev")
-                    && !package
-                        .runfiles
-                        .iter()
-                        .any(|path| path.contains("/latex-dev/"))
-            })
-            .map(|(provider, _)| provider.as_str())
-            .collect::<BTreeSet<_>>();
-        for providers in self.by_file.values_mut().chain(self.by_path.values_mut()) {
-            providers.sort();
-            providers.dedup();
-            let has_stable = providers
-                .iter()
-                .any(|provider| stable_providers.contains(provider.as_str()));
-            if has_stable {
-                providers.retain(|provider| stable_providers.contains(provider.as_str()));
-            }
-        }
+        normalize_provider_indexes(&self.packages, &mut self.by_file, &mut self.by_path);
         self.metadata_digest = format!("sha256:{}", hex::encode(digest.finalize()));
     }
 
@@ -856,7 +795,7 @@ impl TlpdbIndex {
             .filter(|provider| {
                 self.packages
                     .get(provider.as_str())
-                    .is_some_and(IndexPackage::provides_package_resource)
+                    .is_some_and(IndexPackage::belongs_to_package_layer)
             })
             .map(String::as_str)
             .collect()
@@ -886,7 +825,7 @@ impl PackageRegistry for TlpdbIndex {
                 providers.extend(candidates.iter().filter_map(|provider| {
                     self.packages
                         .get(provider)
-                        .is_some_and(IndexPackage::provides_package_resource)
+                        .is_some_and(IndexPackage::belongs_to_package_layer)
                         .then_some(provider.as_str())
                 }));
             }
@@ -921,7 +860,7 @@ impl PackageRegistry for TlpdbIndex {
                         .filter(|provider| {
                             self.packages
                                 .get(provider.as_str())
-                                .is_some_and(IndexPackage::provides_package_resource)
+                                .is_some_and(IndexPackage::belongs_to_package_layer)
                         })
                         .map(|provider| (filename.as_str(), provider.as_str())),
                 );
@@ -1012,6 +951,23 @@ impl PackageRegistry for TlpdbIndex {
     }
 }
 
+/// Put the selected releases into `releases`, and return the sorted selections
+/// with the names of their packages.
+fn apply_selections(
+    selected: Vec<(Selection, Release)>,
+    releases: &mut BTreeMap<String, Release>,
+) -> (Vec<Selection>, BTreeSet<String>) {
+    let mut selections = Vec::with_capacity(selected.len());
+    let mut chosen = BTreeSet::new();
+    for (selection, release) in selected {
+        releases.insert(selection.package.clone(), release);
+        chosen.insert(selection.package.clone());
+        selections.push(selection);
+    }
+    selections.sort();
+    (selections, chosen)
+}
+
 /// Selected community packages and the community packages they depend on.
 fn admitted_community_packages(
     chosen: &BTreeSet<String>,
@@ -1097,8 +1053,6 @@ pub(crate) fn locate_tlpdb() -> Option<PathBuf> {
     }
     None
 }
-
-// ---------------------------------------------------------------------------
 
 #[cfg(all(test, unix))]
 mod installed_files_tests {

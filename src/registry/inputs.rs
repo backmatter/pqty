@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use super::model::is_texmf_runfile;
+use super::model::{is_texmf_runfile, matches_request};
 use super::resolution::require_file;
 use crate::{
     InputKind, InputRecord, LockFile, PackageRegistry, ResolvedPackage, UnresolvedRecord,
@@ -200,9 +200,7 @@ fn input_files(index: &impl PackageRegistry, request: &str) -> Vec<(String, Stri
                     continue;
                 }
                 let path = normalize_runfile(file).1;
-                if (request.contains('/') && path == request)
-                    || (!request.contains('/') && path.rsplit('/').next() == Some(request.as_str()))
-                {
+                if matches_request(&path, &request) {
                     files.push((provider.to_string(), path));
                 }
             }
