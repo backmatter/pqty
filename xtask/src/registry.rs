@@ -10,7 +10,7 @@ use pqty::{LockFile, ResolvedEnvironment};
 use serde::Deserialize;
 
 use crate::command::{
-    capture, in_parallel, read_json, read_toml, require_tools, scratch_dir, write_json,
+    capture, in_parallel, read_json, read_toml, repo_root, require_tools, scratch_dir, write_json,
 };
 use crate::tex::{AdaptTrace, Harness, TexLive, recursive_path};
 use crate::{Result, message, upstream};
@@ -148,9 +148,15 @@ fn changed_papers(repo: &Path, since: &str, papers: &[Paper]) -> Result<Vec<Stri
 /// Build published papers from arXiv without the style files their authors
 /// bundled. Their sources are only cached below `target/`.
 pub(crate) fn verify_arxiv(selected: &[String]) -> Result<()> {
+    let listed: Vec<ArxivPaper> = read_json(&repo_root()?.join("registry/arxiv.json"))?;
+    if let Some(unknown) = selected
+        .iter()
+        .find(|id| listed.iter().all(|paper| paper.id != **id))
+    {
+        return Err(message(format!("unknown arXiv paper {unknown}")));
+    }
     require_tools(&["curl", "tar"])?;
     let harness = Harness::new()?;
-    let listed: Vec<ArxivPaper> = read_json(&harness.repo.join("registry/arxiv.json"))?;
     let papers = listed
         .iter()
         .filter(|paper| selected.is_empty() || selected.contains(&paper.id))
@@ -864,5 +870,17 @@ impl PaperBuild<'_> {
             .arg("--store")
             .arg(self.store);
         self.step(&mut command, "converge")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_arxiv;
+
+    #[test]
+    fn an_arxiv_paper_that_is_not_listed_is_refused() {
+        // The identifiers in registry/arxiv.json end with their version.
+        let error = verify_arxiv(&["2611.08706".to_string()]).unwrap_err();
+        assert_eq!(error.to_string(), "unknown arXiv paper 2611.08706");
     }
 }
