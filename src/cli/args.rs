@@ -87,7 +87,11 @@ impl TryFrom<String> for RemoteSelector {
 
 fn valid_iso_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    let shaped = bytes.iter().enumerate().all(|(index, byte)| match index {
+        4 | 7 => *byte == b'-',
+        _ => byte.is_ascii_digit(),
+    });
+    if bytes.len() != 10 || !shaped {
         return false;
     }
     let Ok(year) = value[0..4].parse::<u16>() else {
