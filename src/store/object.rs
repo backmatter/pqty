@@ -356,6 +356,14 @@ pub(super) fn emit_hydration_download_plan(
             return emit_hydration_download_plan(artifacts, &released);
         }
     };
+    emit_container_download_plan(cache_dir, entries)
+}
+
+/// Report how much of the tlnet containers behind `entries` must be fetched.
+pub(super) fn emit_container_download_plan(
+    cache_dir: &Path,
+    entries: &[&ResolvedPackage],
+) -> Result<(), PqtyError> {
     let mut bytes_total = 0_u64;
     let mut bytes_cached = 0_u64;
     let mut items_cached = 0_usize;
