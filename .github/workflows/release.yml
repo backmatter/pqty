@@ -35,22 +35,18 @@ jobs:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             cross: false
-            windows: false
           - runner: ubuntu-24.04
             target: aarch64-unknown-linux-gnu
             cross: true
-            windows: false
           # GitHub often makes a macOS job wait for five or ten minutes, so one
           # job builds both. It runs the x86-64 programs with Rosetta.
           - runner: macos-15
             name: macOS
             target: aarch64-apple-darwin x86_64-apple-darwin
             cross: false
-            windows: false
           - runner: windows-2025
             target: x86_64-pc-windows-msvc
             cross: false
-            windows: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -93,24 +89,32 @@ jobs:
         shell: bash
         run: cargo build --package pqty --package pqty-fls --release --locked --target ${TARGETS// / --target }
 
-      - name: Package and smoke-test Unix archive
-        if: ${{ matrix.windows == false }}
+      - name: Package and smoke-test archives
         shell: bash
         run: |
           set -euo pipefail
+          exe=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            exe=".exe"
+          fi
           for target in $TARGETS; do
             package="pqty-$TAG-$target"
             mkdir -p "dist/$package"
-            cp "target/$target/release/pqty" "dist/$package/"
-            cp "target/$target/release/pqty-fls" "dist/$package/"
+            cp "target/$target/release/pqty$exe" "dist/$package/"
+            cp "target/$target/release/pqty-fls$exe" "dist/$package/"
             cp LICENSE README.md "dist/$package/"
             cp -R schemas "dist/$package/"
             cp -R docs "dist/$package/"
             mkdir -p "dist/$package/adapters"
             cp -R adapters/browser "dist/$package/adapters/"
-            tar -C dist -czf "dist/$package.tar.gz" "$package"
             mkdir -p dist/smoke
-            tar -C dist/smoke -xzf "dist/$package.tar.gz"
+            if [[ "$RUNNER_OS" == "Windows" ]]; then
+              (cd dist && 7z a -tzip "$package.zip" "$package")
+              7z x -odist/smoke "dist/$package.zip"
+            else
+              tar -C dist -czf "dist/$package.tar.gz" "$package"
+              tar -C dist/smoke -xzf "dist/$package.tar.gz"
+            fi
             if [[ "${{ matrix.cross }}" == "true" ]]; then
               pqty_command=(
                 qemu-aarch64-static
@@ -121,9 +125,9 @@ jobs:
               qemu-aarch64-static -L /usr/aarch64-linux-gnu \
                 "dist/smoke/$package/pqty-fls" --version
             else
-              pqty_command=("dist/smoke/$package/pqty")
+              pqty_command=("dist/smoke/$package/pqty$exe")
               "${pqty_command[@]}" --version
-              "dist/smoke/$package/pqty-fls" --version
+              "dist/smoke/$package/pqty-fls$exe" --version
             fi
             fixture="$PWD/tests/fixtures/archive-smoke"
             smoke_work="$(mktemp -d)"
@@ -140,41 +144,6 @@ jobs:
               "$fixture/texmf-dist/tex/latex/foo/foo.sty" \
               "$smoke_work/texmf/tex/latex/foo/foo.sty"
           done
-
-      - name: Package and smoke-test Windows archive
-        if: matrix.windows
-        shell: pwsh
-        run: |
-          $package = "pqty-$env:TAG-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force "dist/$package" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/pqty.exe" "dist/$package/"
-          Copy-Item "target/${{ matrix.target }}/release/pqty-fls.exe" "dist/$package/"
-          Copy-Item LICENSE, README.md "dist/$package/"
-          Copy-Item -Recurse schemas "dist/$package/"
-          Copy-Item -Recurse docs "dist/$package/"
-          New-Item -ItemType Directory -Force "dist/$package/adapters" | Out-Null
-          Copy-Item -Recurse adapters/browser "dist/$package/adapters/"
-          Compress-Archive -Path "dist/$package" -DestinationPath "dist/$package.zip"
-          Expand-Archive "dist/$package.zip" -DestinationPath "dist/smoke"
-          & "dist/smoke/$package/pqty.exe" --version
-          & "dist/smoke/$package/pqty-fls.exe" --version
-          $fixture = (Resolve-Path "tests/fixtures/archive-smoke").Path
-          $smokeWork = Join-Path ([System.IO.Path]::GetTempPath()) "pqty-archive-$([guid]::NewGuid())"
-          New-Item -ItemType Directory -Force $smokeWork | Out-Null
-          & "dist/smoke/$package/pqty.exe" --no-config lock "$fixture/main.tex" `
-            --tlpdb "$fixture/tlpkg/texlive.tlpdb" `
-            --store "$smokeWork/store" `
-            --output "$smokeWork/pqty.lock"
-          if ($LASTEXITCODE -ne 0) { throw "packaged pqty lock smoke failed" }
-          & "dist/smoke/$package/pqty.exe" --no-config install `
-            --lock "$smokeWork/pqty.lock" `
-            --store "$smokeWork/store" `
-            --out "$smokeWork/texmf" `
-            --link copy
-          if ($LASTEXITCODE -ne 0) { throw "packaged pqty install smoke failed" }
-          $expected = (Get-FileHash "$fixture/texmf-dist/tex/latex/foo/foo.sty" -Algorithm SHA256).Hash
-          $actual = (Get-FileHash "$smokeWork/texmf/tex/latex/foo/foo.sty" -Algorithm SHA256).Hash
-          if ($expected -ne $actual) { throw "packaged pqty installed different bytes" }
 
       - name: Upload archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
