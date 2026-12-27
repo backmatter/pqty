@@ -6,7 +6,6 @@ name: Registry
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - registry/**
       - src/publish.rs
@@ -91,9 +90,7 @@ jobs:
       # Only reports. A person reviews and adds what it finds.
       - name: Look for newer, changed, and missing files
         shell: bash
-        run: |
-          cargo build --locked --package xtask
-          cargo xtask registry upstream | tee "$GITHUB_STEP_SUMMARY"
+        run: cargo xtask registry upstream | tee "$GITHUB_STEP_SUMMARY"
 
   published:
     name: Published registry is current
