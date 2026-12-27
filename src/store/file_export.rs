@@ -1,5 +1,9 @@
 //! Verified per-file access without a TEXMF tree or portable bundle.
-use super::{install::stored_file_digest, object::load_store_manifest, stream::copy_hashed};
+use super::{
+    install::stored_file_digest,
+    object::{load_store_manifest, store_object_path},
+    stream::copy_hashed,
+};
 use crate::{
     LockFile, MAX_ARCHIVE_ENTRY_BYTES, ManifestFile, PqtyError, publish_file, temporary_file,
     usable_parent, validate_materialized_lock, validate_tds_path,
@@ -119,7 +123,7 @@ pub(super) fn copy_object(
     verify_before_copy: bool,
 ) -> Result<u64, PqtyError> {
     let digest = stored_file_digest(expected_digest)?;
-    let path = store.join(&digest[..2]).join(digest);
+    let path = store_object_path(store, digest);
     if !fs::symlink_metadata(&path)
         .map_err(PqtyError::io(&path))?
         .is_file()

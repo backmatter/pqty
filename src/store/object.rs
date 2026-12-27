@@ -272,10 +272,8 @@ fn reuse_materialization(
     let mut expanded_bytes = 0_u64;
     for file in manifest.files {
         let digest = crate::store::install::stored_file_digest(&file.digest)?;
-        let object = store_dir.join(&digest[..2]).join(digest);
-        let Ok((actual, size)) =
-            super::stream::digest_file(&object, crate::MAX_ARCHIVE_ENTRY_BYTES)
-        else {
+        let object = store_object_path(store_dir, digest);
+        let Ok((actual, size)) = super::stream::digest_file(&object) else {
             return Ok(None);
         };
         if actual != digest {
@@ -500,7 +498,7 @@ fn publish_if_absent(temp: tempfile::NamedTempFile, destination: &Path) -> Resul
     Ok(created)
 }
 
-fn make_read_only(path: &Path) -> Result<(), PqtyError> {
+pub(super) fn make_read_only(path: &Path) -> Result<(), PqtyError> {
     let mut permissions = fs::metadata(path)
         .map_err(PqtyError::io(path))?
         .permissions();
@@ -509,6 +507,10 @@ fn make_read_only(path: &Path) -> Result<(), PqtyError> {
         fs::set_permissions(path, permissions).map_err(PqtyError::io(path))?;
     }
     Ok(())
+}
+
+pub(super) fn store_object_path(store_dir: &Path, digest_hex: &str) -> PathBuf {
+    store_dir.join(&digest_hex[..2]).join(digest_hex)
 }
 
 pub(super) fn store_manifest_path(store_dir: &Path, package_digest: &str) -> PathBuf {
@@ -628,9 +630,9 @@ pub(super) fn store_reader(
             "refusing to publish store object with mismatched key".into(),
         ));
     }
-    let path = store_dir.join(&digest[..2]).join(&digest);
+    let path = store_object_path(store_dir, &digest);
     if path.exists() {
-        if super::stream::digest_file(&path, crate::MAX_ARCHIVE_ENTRY_BYTES)?.0 == digest {
+        if super::stream::digest_file(&path)?.0 == digest {
             make_read_only(&path)?;
             return Ok(StoredObject {
                 digest,
@@ -647,7 +649,7 @@ pub(super) fn store_reader(
     let parent = path.parent().expect("object path has parent");
     fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     let created = publish_if_absent(file, &path)?;
-    if !created && super::stream::digest_file(&path, crate::MAX_ARCHIVE_ENTRY_BYTES)?.0 != digest {
+    if !created && super::stream::digest_file(&path)?.0 != digest {
         return Err(PqtyError::Usage(format!(
             "conflicting content-addressed store object {}",
             path.display()

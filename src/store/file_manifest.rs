@@ -1,13 +1,13 @@
 //! Public, offline projection of verified store bytes for lazy file consumers.
-use std::{collections::BTreeMap, io::Write, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     file_export::copy_object,
     install::stored_file_digest,
     object::{StoredFile, load_store_manifest, matches_package_digest},
+    stream::json_fingerprint,
 };
 use crate::{
     LockFile, MAX_ARCHIVE_ENTRY_BYTES, MAX_CLOSURE_EXPANDED_BYTES, MAX_CLOSURE_RUNFILES, PqtyError,
@@ -107,23 +107,7 @@ impl FileManifest {
     }
 
     fn compute_fingerprint(&self) -> Result<String, PqtyError> {
-        let mut writer = HashWriter(Sha256::new());
-        serde_json::to_writer(
-            &mut writer,
-            &(&self.schema, &self.environment_fingerprint, &self.files),
-        )?;
-        Ok(format!("sha256:{}", hex::encode(writer.0.finalize())))
-    }
-}
-
-struct HashWriter(Sha256);
-impl Write for HashWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.update(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        json_fingerprint(&(&self.schema, &self.environment_fingerprint, &self.files))
     }
 }
 

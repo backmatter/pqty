@@ -76,7 +76,7 @@ pub fn mirror_packages(
                         ));
                     }
                     if metadata.len() == file.size {
-                        let (actual, size) = digest_file(&path, crate::MAX_ARCHIVE_ENTRY_BYTES)?;
+                        let (actual, size) = digest_file(&path)?;
                         if actual == hex && size == file.size {
                             continue;
                         }
