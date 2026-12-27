@@ -18,13 +18,12 @@ use crate::{
     split_names, validate_materialized_lock,
 };
 
-/// Resolve package bytes into the shared store and fill all integrity/file
-/// records without creating a consumer-specific renderer tree. Remote
-/// containers must contain every declared runfile; local distribution
-/// snapshots record the subset actually installed.
 /// Fetch or copy every provider file into the content-addressed store, attach
 /// its path index and one package integrity digest to the lock, and keep the
 /// per-file digest manifest in the shared store.
+///
+/// No TEXMF tree is created. Remote containers must contain every declared
+/// runfile; local distribution snapshots record the subset actually installed.
 ///
 /// # Errors
 ///
