@@ -175,9 +175,6 @@ importers:
 
   .:
     devDependencies:
-      '@noble/hashes':
-        specifier: 2.4.0
-        version: 2.4.0
       playwright:
         specifier: 1.64.1
         version: 1.64.1

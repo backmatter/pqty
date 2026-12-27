@@ -157,16 +157,19 @@ Chromium profiles; it tests first fetch, cached reads, restart/offline reuse,
 corruption handling, and transfer of only the requested file.
 These are functional and request-count checks, not performance benchmarks.
 
-Build the native CLI, then run the fixture with an installed Playwright module
-and, optionally, an explicit Chromium executable. No application checkout or
-account is required:
+Build the native CLI, then install the locked dependencies and run the fixture.
+No application checkout or account is required:
 
 ```sh
 cargo build --locked --bin pqty
-node scripts/check-browser-files.mjs /path/to/playwright/index.mjs /path/to/chromium
+vp install
+vp exec -- playwright install --with-deps --only-shell chromium
+vp run test:browser
 ```
 
+Playwright's own Chromium does not support every Linux distribution. To use
+another one, run `node scripts/check-browser-files.mjs /path/to/chromium`.
+
 The fixture disables Chromium's separate HTTP cache so restart/offline checks
-specifically verify OPFS. Install the dependencies with `vp install` first, or pass
-the installed `@noble/hashes/sha2.js` path as a final argument. It deletes its temporary provider, store,
-public files, and browser profile after the check.
+specifically verify OPFS. It deletes its temporary provider, store, public
+files, and browser profile after the check.
