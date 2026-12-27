@@ -188,7 +188,8 @@ pub(super) fn resolve_inputs(
     }
 }
 
-fn input_files(index: &impl PackageRegistry, request: &str) -> Vec<(String, String)> {
+/// Package files that answer a request for a whole path or a file name.
+pub(super) fn input_files(index: &impl PackageRegistry, request: &str) -> Vec<(String, String)> {
     let request = normalize_runfile(request).1;
     let providers = if request.contains('/') {
         index.providers_of_path(&request)

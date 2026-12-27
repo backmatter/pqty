@@ -5,11 +5,11 @@ use crate::{
 };
 use std::{fs, path::Path};
 const METADATA: &str = include_str!("../../tests/fixtures/font-maps/texlive.tlpdb");
-fn fixture() -> (tempfile::TempDir, TlpdbIndex, crate::LockFile) {
+fn fixture(metadata: &str) -> (tempfile::TempDir, TlpdbIndex, crate::LockFile) {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
     fs::create_dir_all(root.join("tlpkg")).unwrap();
-    fs::write(root.join("tlpkg/texlive.tlpdb"), METADATA).unwrap();
+    fs::write(root.join("tlpkg/texlive.tlpdb"), metadata).unwrap();
     let index = TlpdbIndex::load(&root.join("tlpkg/texlive.tlpdb")).unwrap();
     for provider in ["demo", "concrete"] {
         for file in &index.package(provider).unwrap().runfiles {
@@ -31,7 +31,7 @@ fn fixture() -> (tempfile::TempDir, TlpdbIndex, crate::LockFile) {
 }
 #[test]
 fn typed_maps_preserve_templates_types_and_cross_provider_files_without_changing_v1() {
-    let (temporary, index, lock) = fixture();
+    let (temporary, index, lock) = fixture(METADATA);
     let root = temporary.path();
     let old = crate::ResolvedEnvironment::from_lock(&lock).unwrap();
     assert_eq!(old.font_maps, ["bitmap.map", "demo.map"]);
@@ -75,6 +75,18 @@ fn typed_maps_preserve_templates_types_and_cross_provider_files_without_changing
     )
     .unwrap();
     assert!(maps.validate(&lock, &changed).is_err());
+}
+#[test]
+fn a_file_outside_texmf_does_not_make_a_font_map_ambiguous() {
+    let path = " RELOC/fonts/map/dvipdfmx/demo/morisawa5.map";
+    let metadata = METADATA.replace(path, &format!("{path}\n tlpkg/demo/morisawa5.map"));
+    let (_temporary, index, lock) = fixture(&metadata);
+    let maps = index.font_map_manifest(&lock).unwrap();
+    assert!(
+        maps.maps.iter().any(|map| {
+            map.tds_path.as_deref() == Some("fonts/map/dvipdfmx/demo/morisawa5.map")
+        })
+    );
 }
 #[test]
 fn malformed_map_actions_fail_instead_of_dropping_metadata() {
