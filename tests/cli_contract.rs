@@ -878,18 +878,28 @@ fn local_refresh_keeps_package_requests_no_provider_ships() {
     // stay recorded, or the refreshed lock fails validation (arXiv 2312.00752).
     let (temporary, tlpdb) = create_fixture();
     let root = temporary.path();
-    fs::write(root.join("main.tex"), br"\usepackage{foo,venue}").unwrap();
+    fs::write(
+        root.join("main.tex"),
+        br"\usepackage{foo,venue}\bibliographystyle{refs}",
+    )
+    .unwrap();
     lock_local_fixture(root, &tlpdb);
-    fs::write(root.join("main.tex"), b"% edited\n\\usepackage{foo,venue}").unwrap();
+    fs::write(
+        root.join("main.tex"),
+        b"% edited\n\\usepackage{foo,venue}\n\\bibliography{refs}\n\\bibliographystyle{refs}",
+    )
+    .unwrap();
     let refreshed = lock_local_fixture(root, &tlpdb);
     assert!(String::from_utf8_lossy(&refreshed.stdout).contains("refreshed"));
     let lock = fixture_lock(root);
-    let venue = lock["unresolved"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|record| record["name"] == "venue")
-        .expect("the unprovided request stays recorded");
-    assert_eq!(venue["kind"], "package");
-    assert_eq!(venue["source"]["line"], 2);
+    // The bibliography on line 3 shares its name with the missing style.
+    for (name, line) in [("venue", 2), ("refs", 4)] {
+        let record = lock["unresolved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["name"] == name && record["kind"] == "package")
+            .expect("the unprovided request stays recorded");
+        assert_eq!(record["source"]["line"], line, "{name}");
+    }
 }

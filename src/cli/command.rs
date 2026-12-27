@@ -848,7 +848,11 @@ fn request_location<'a>(
             scanned
                 .bibliographies
                 .iter()
-                .filter(|record| record.resolved_path.is_none() && record.name == name)
+                .filter(|record| {
+                    matches!(record.kind, BibliographyKind::BibliographyStyle)
+                        && record.resolved_path.is_none()
+                        && record.name == name
+                })
                 .map(|record| &record.source),
         )
         .next()
