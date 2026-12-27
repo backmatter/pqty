@@ -303,17 +303,6 @@ fn find_end_env(text: &str, from: usize, env: &str) -> Option<usize> {
     None
 }
 
-fn skip_spaces(text: &str, mut position: usize) -> usize {
-    while text
-        .as_bytes()
-        .get(position)
-        .is_some_and(u8::is_ascii_whitespace)
-    {
-        position += 1;
-    }
-    position
-}
-
 /// Read the group that opens at `start`; returns its text and the offset after it.
 fn read_group(text: &str, start: usize, open: char, close: char) -> Option<(String, usize)> {
     let body = text[start..].strip_prefix(open)?;
@@ -338,7 +327,6 @@ fn read_group(text: &str, start: usize, open: char, close: char) -> Option<(Stri
 }
 
 fn read_bare_argument(text: &str, start: usize) -> Option<(String, usize)> {
-    let start = skip_spaces(text, start);
     let mut end = start;
     while text
         .as_bytes()
