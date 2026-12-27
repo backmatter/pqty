@@ -5,12 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 
-use crate::command::{ScratchDir, capture, read_json, repo_root, require_tools};
+use crate::command::{capture, in_parallel, read_json, read_toml, repo_root, require_tools};
 use crate::{Result, message};
 
 const MAX_WORKERS: usize = 6;
@@ -51,12 +49,12 @@ struct Texlive {
 
 /// The fields of a release description that matter here.
 #[derive(Deserialize)]
-struct Release {
-    version: String,
+pub(crate) struct Release {
+    pub(crate) version: String,
     #[serde(default)]
     revision: usize,
     released: String,
-    withdrawn: Option<String>,
+    pub(crate) withdrawn: Option<String>,
     #[serde(rename = "artifact")]
     artifacts: Vec<Download>,
 }
@@ -75,7 +73,7 @@ enum Answer {
     Failed(String),
 }
 
-type Packages = BTreeMap<String, Vec<Release>>;
+pub(crate) type Packages = BTreeMap<String, Vec<Release>>;
 type Answers = BTreeMap<String, Answer>;
 
 pub(crate) fn verify() -> Result<()> {
@@ -85,17 +83,16 @@ pub(crate) fn verify() -> Result<()> {
     let watches: Watches = read_json(&root.join("upstream.json"))?;
     let today = capture(Command::new("date").args(["-u", "+%Y-%m-%d"]))?;
     let year = today.chars().take(4).collect::<String>().parse()?;
-    let sources: Sources = toml::from_str(&fs::read_to_string(root.join("registry.toml"))?)?;
+    let snapshot = texlive_snapshot(&root)?;
     // The first pass only collects the addresses that the second one reads.
     let mut wanted = BTreeSet::new();
     findings(&packages, &watches, year, &mut |url| {
         wanted.insert(url.to_string());
         Answer::Missing
     });
-    let answers = fetch_all(&wanted.into_iter().collect::<Vec<_>>())?;
+    let answers = fetch_all(&wanted.into_iter().collect::<Vec<_>>());
     let mut findings = findings(&packages, &watches, year, &mut |url| answers[url].clone());
-    let snapshot = &sources.texlive.snapshot;
-    if months_between(snapshot, &today).is_none_or(|months| months > MAX_TEXLIVE_MONTHS) {
+    if months_between(&snapshot, &today).is_none_or(|months| months > MAX_TEXLIVE_MONTHS) {
         findings.push(format!(
             "registry.toml: the TeX Live packages are from {snapshot}; import a newer day"
         ));
@@ -117,16 +114,19 @@ pub(crate) fn verify() -> Result<()> {
     )))
 }
 
-fn packages(root: &Path) -> Result<Packages> {
+/// The TeX Live date the registry sources pin.
+pub(crate) fn texlive_snapshot(root: &Path) -> Result<String> {
+    let sources: Sources = read_toml(&root.join("registry.toml"))?;
+    Ok(sources.texlive.snapshot)
+}
+
+pub(crate) fn packages(root: &Path) -> Result<Packages> {
     let mut packages = Packages::new();
     for package in fs::read_dir(root.join("packages"))? {
         let package = package?;
         let mut releases = Vec::new();
         for release in fs::read_dir(package.path())? {
-            let path = release?.path();
-            let release: Release = toml::from_str(&fs::read_to_string(&path)?)
-                .map_err(|error| message(format!("{}: {error}", path.display())))?;
-            releases.push(release);
+            releases.push(read_toml::<Release>(&release?.path())?);
         }
         releases.sort_by(|left, right| {
             (&left.released, &left.version, left.revision).cmp(&(
@@ -323,32 +323,16 @@ fn on_default_branch(url: &str) -> Option<String> {
     Some(format!("{RAW_GITHUB}{owner}/{repository}/HEAD/{path}"))
 }
 
-fn fetch_all(urls: &[String]) -> Result<Answers> {
-    let scratch = ScratchDir::new("upstream")?;
-    let next = AtomicUsize::new(0);
-    let answers = Mutex::new(Answers::new());
-    std::thread::scope(|scope| {
-        for _ in 0..MAX_WORKERS {
-            scope.spawn(|| {
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(url) = urls.get(index) else {
-                        break;
-                    };
-                    let answer = fetch(url, &scratch.path().join(index.to_string()))
-                        .unwrap_or_else(|error| Answer::Failed(error.to_string()));
-                    answers
-                        .lock()
-                        .expect("no worker panics while it holds the lock")
-                        .insert(url.clone(), answer);
-                }
-            });
-        }
+fn fetch_all(urls: &[String]) -> Answers {
+    let answers = in_parallel(urls, MAX_WORKERS, |_, url| {
+        fetch(url).unwrap_or_else(|error| Answer::Failed(error.to_string()))
     });
-    Ok(answers.into_inner()?)
+    urls.iter().cloned().zip(answers).collect()
 }
 
-fn fetch(url: &str, output: &Path) -> Result<Answer> {
+fn fetch(url: &str) -> Result<Answer> {
+    let file = tempfile::NamedTempFile::new()?;
+    let output = file.path();
     let answer = Command::new("curl")
         .args([
             "--silent",

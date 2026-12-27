@@ -1,11 +1,12 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::de::DeserializeOwned;
+use tempfile::TempDir;
 
 use crate::{Result, message};
 
@@ -23,71 +24,18 @@ impl Binaries {
             .args(["--package", "pqty-fls"]);
         run(&mut build)?;
 
-        let mut metadata = cargo();
-        metadata
-            .current_dir(repo)
-            .args(["metadata", "--no-deps", "--format-version", "1"]);
-        let metadata: serde_json::Value = serde_json::from_str(&capture(&mut metadata)?)?;
-        let target = metadata
-            .get("target_directory")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| message("cargo metadata did not report target_directory"))?;
-        let debug = Path::new(target).join("debug");
-        let pqty = debug.join(binary_name("pqty"));
-        let pqty_fls = debug.join(binary_name("pqty-fls"));
-        for binary in [&pqty, &pqty_fls] {
-            if !binary.is_file() {
-                return Err(message(format!(
-                    "cargo build did not produce {}",
-                    binary.display()
-                )));
-            }
-        }
-        Ok(Self { pqty, pqty_fls })
+        // The build above and `cargo xtask` share one profile directory.
+        let xtask = std::env::current_exe()?;
+        Ok(Self {
+            pqty: xtask.with_file_name(binary_name("pqty")),
+            pqty_fls: xtask.with_file_name(binary_name("pqty-fls")),
+        })
     }
 }
 
-pub(crate) struct ScratchDir {
-    path: PathBuf,
-}
-
-impl ScratchDir {
-    pub(crate) fn new(label: &str) -> Result<Self> {
-        let base = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        for attempt in 0..100_u8 {
-            let path = base.join(format!(
-                "pqty-{label}-{}-{nonce}-{attempt}",
-                std::process::id()
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(message(format!(
-            "could not create a unique pqty-{label} directory beneath {}",
-            base.display()
-        )))
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            eprintln!(
-                "xtask: could not remove scratch directory {}: {error}",
-                self.path.display()
-            );
-        }
-    }
+pub(crate) fn scratch_dir(label: &str) -> Result<TempDir> {
+    let prefix = format!("pqty-{label}-");
+    Ok(tempfile::Builder::new().prefix(&prefix).tempdir()?)
 }
 
 pub(crate) fn repo_root() -> Result<PathBuf> {
@@ -107,9 +55,12 @@ pub(crate) fn require_tools(tools: &[&str]) -> Result<()> {
 }
 
 pub(crate) fn run(command: &mut Command) -> Result<()> {
-    let rendered = format!("{command:?}");
     let status = command.status()?;
-    require_success(status, &rendered)
+    if status.success() {
+        Ok(())
+    } else {
+        Err(message(format!("{command:?} exited with {status}")))
+    }
 }
 
 pub(crate) fn run_to_file(command: &mut Command, output: &Path) -> Result<()> {
@@ -137,22 +88,30 @@ pub(crate) fn run_to_files_allow_failure(
 }
 
 pub(crate) fn capture(command: &mut Command) -> Result<String> {
-    let rendered = format!("{command:?}");
     let output = command.output()?;
-    require_success(output.status, &rendered)?;
+    if !output.status.success() {
+        return Err(message(format!(
+            "{command:?} exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
     String::from_utf8(output.stdout).map_err(Into::into)
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    Ok(serde_json::from_reader(File::open(path)?)?)
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+pub(crate) fn read_toml<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    toml::from_str(&fs::read_to_string(path)?)
+        .map_err(|error| message(format!("{}: {error}", path.display())))
 }
 
 pub(crate) fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
-    let mut file = File::create(path)?;
-    serde_json::to_writer_pretty(&mut file, value)?;
-    use std::io::Write as _;
-    writeln!(file)?;
-    Ok(())
+    let mut text = serde_json::to_vec_pretty(value)?;
+    text.push(b'\n');
+    Ok(fs::write(path, text)?)
 }
 
 pub(crate) fn nonempty_file(path: &Path) -> Result<()> {
@@ -183,12 +142,36 @@ pub(crate) fn directory_bytes(path: &Path) -> Result<u64> {
     Ok(total)
 }
 
-pub(crate) fn search_path<I, P>(paths: I) -> Result<OsString>
-where
-    I: IntoIterator<Item = P>,
-    P: AsRef<OsStr>,
-{
-    std::env::join_paths(paths).map_err(Into::into)
+/// Handles every item in one of at most `workers` threads, which are numbered,
+/// and returns the results in the order of the items.
+pub(crate) fn in_parallel<I: Sync, T: Send>(
+    items: &[I],
+    workers: usize,
+    handle: impl Fn(usize, &I) -> T + Sync,
+) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(items.len()));
+    std::thread::scope(|scope| {
+        for worker in 0..workers.min(items.len()) {
+            let (next, results, handle) = (&next, &results, &handle);
+            scope.spawn(move || {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(index) else {
+                        break;
+                    };
+                    let result = handle(worker, item);
+                    results
+                        .lock()
+                        .expect("no worker panics while it holds the lock")
+                        .push((index, result));
+                }
+            });
+        }
+    });
+    let mut results = results.into_inner().expect("all workers finished");
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 fn cargo() -> Command {
@@ -209,14 +192,6 @@ fn binary_name(name: &str) -> OsString {
     let mut binary = OsString::from(name);
     binary.push(std::env::consts::EXE_SUFFIX);
     binary
-}
-
-fn require_success(status: ExitStatus, rendered: &str) -> Result<()> {
-    if status.success() {
-        Ok(())
-    } else {
-        Err(message(format!("{rendered} exited with {status}")))
-    }
 }
 
 fn on_path(tool: &str) -> bool {
