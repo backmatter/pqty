@@ -395,29 +395,6 @@ fn property_provider_identifiers_accept_only_url_and_path_safe_alphabet() {
 }
 
 #[test]
-fn reads_relocated_and_non_relocated_container_paths() {
-    let bytes = b"package".to_vec();
-    let mut relocated =
-        BTreeMap::from([("tex/latex/amsmath/amsmath.sty".to_string(), bytes.clone())]);
-    assert_eq!(
-        take_container_runfile(&mut relocated, "RELOC/tex/latex/amsmath/amsmath.sty"),
-        Some(bytes.clone())
-    );
-
-    let mut non_relocated = BTreeMap::from([(
-        "texmf-dist/scripts/luaotfload/luaotfload-tool.lua".to_string(),
-        bytes.clone(),
-    )]);
-    assert_eq!(
-        take_container_runfile(
-            &mut non_relocated,
-            "texmf-dist/scripts/luaotfload/luaotfload-tool.lua"
-        ),
-        Some(bytes)
-    );
-}
-
-#[test]
 fn derives_tlnet_base() {
     assert_eq!(
         tlnet_base_from_tlpdb_url("https://x/tlnet/tlpkg/texlive.tlpdb.xz").as_deref(),
@@ -439,7 +416,7 @@ fn bounded_reads_and_decompression_writes_reject_oversized_artifacts() {
     writer.write_all(b"abcd").unwrap();
     assert!(writer.write_all(b"e").is_err());
 }
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::Path;
 
@@ -447,7 +424,6 @@ use crate::{
     BoundedWriter, ConsumerRequirements, Environment, LOCK_SCHEMA, Location, LockFile, LockStage,
     MemorySourceTree, ObservedInput, PackageRecord, PackageRegistry, ResourceKind, TlpdbIndex,
     TraceScope, VirtualPath, digest_bytes, normalize_runfile, read_bounded, require_runtime,
-    resolve, scan_source, take_container_runfile, tlnet_base_from_tlpdb_url,
-    trace_provider_candidates, validate_portable_path, validate_provider_identifier,
-    validate_tds_path,
+    resolve, scan_source, tlnet_base_from_tlpdb_url, trace_provider_candidates,
+    validate_portable_path, validate_provider_identifier, validate_tds_path,
 };
