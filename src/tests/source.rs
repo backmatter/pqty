@@ -1,3 +1,14 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
+
+use crate::tests::{make_test_tree_writable, temporary_test_root};
+use crate::{
+    BibliographyKind, LinkMode, MemorySourceTree, TlpdbIndex, VirtualPath, install_locked,
+    read_lock, resolve, scan_project_at, scan_project_at_with_roots, scan_source,
+};
+
 #[test]
 fn installs_the_golden_exact_lock_from_a_preseeded_store() {
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v1");
@@ -11,30 +22,7 @@ fn installs_the_golden_exact_lock_from_a_preseeded_store() {
         file_digest,
         "69a2f5707973bb45fa187858c521bcb30d9ebd84cb2d511b4df66d8ef7ec89c4"
     );
-    let object = store.join(&file_digest[..2]).join(&file_digest);
-    fs::create_dir_all(object.parent().unwrap()).unwrap();
-    fs::write(&object, bytes).unwrap();
-
-    let package_digest = lock.closure[0]
-        .store_key
-        .as_deref()
-        .unwrap()
-        .strip_prefix("sha256:")
-        .unwrap();
-    let manifests = store.join("manifests");
-    fs::create_dir_all(&manifests).unwrap();
-    fs::write(
-        manifests.join(format!("{package_digest}.json")),
-        serde_json::to_vec(&serde_json::json!({
-            "schema": "pqty.store-package/v1",
-            "files": [{
-                "tds_path": "tex/latex/foo/foo.sty",
-                "digest": format!("sha256:{file_digest}")
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    super::store::single_file_store(&store, bytes);
 
     install_locked(&lock, &store, &out, LinkMode::Copy).unwrap();
     let installed = out.join("tex/latex/foo/foo.sty");
@@ -270,16 +258,6 @@ fn local_classes_and_styles_are_scanned_but_not_registry_resolved() {
     );
     assert!(lock.unresolved.is_empty());
 }
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use sha2::{Digest as _, Sha256};
-
-use crate::tests::{make_test_tree_writable, temporary_test_root};
-use crate::{
-    BibliographyKind, LinkMode, MemorySourceTree, TlpdbIndex, VirtualPath, install_locked,
-    read_lock, resolve, scan_project_at, scan_project_at_with_roots, scan_source,
-};
 
 #[test]
 fn project_files_are_found_ignoring_ascii_case_after_an_exact_miss() {

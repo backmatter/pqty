@@ -47,6 +47,21 @@ pub(crate) fn make_test_tree_writable(path: &Path) {
     }
 }
 
+/// Scan a project that consists of `main.tex` alone.
+pub(crate) fn scan_main(source: impl Into<Vec<u8>>) -> LockFile {
+    let main = VirtualPath::new("main.tex").unwrap();
+    let mut tree = MemorySourceTree::default();
+    tree.insert(main.clone(), source);
+    scan_source(&tree, main).unwrap()
+}
+
+pub(crate) fn assert_schema(schema: &str, artifact: &impl serde::Serialize) {
+    let schema = serde_json::from_str(schema).unwrap();
+    jsonschema::draft202012::meta::validate(&schema).unwrap();
+    jsonschema::draft202012::validate(&schema, &serde_json::to_value(artifact).unwrap())
+        .unwrap_or_else(|error| panic!("{error}"));
+}
+
 fn convergence_fixture() -> (PathBuf, TlpdbIndex, LockFile) {
     let root = temporary_test_root("convergence");
     let tlpdb = root.join("tlpkg/texlive.tlpdb");
@@ -113,10 +128,6 @@ fn convergence_fixture() -> (PathBuf, TlpdbIndex, LockFile) {
             "texmf-dist/fonts/truetype/typoland/lato/Lato-Regular.ttf",
             b"test true type font".as_slice(),
         ),
-        (
-            "texmf-dist/tex/generic/engine/engine.tex",
-            b"% engine".as_slice(),
-        ),
     ] {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -125,12 +136,7 @@ fn convergence_fixture() -> (PathBuf, TlpdbIndex, LockFile) {
 
     let mut index = TlpdbIndex::load(&tlpdb).unwrap();
     index.retain_installed_runfiles();
-    let mut source = MemorySourceTree::default();
-    source.insert(
-        VirtualPath::new("main.tex").unwrap(),
-        br"\usepackage{alpha}",
-    );
-    let mut lock = scan_source(&source, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut lock = scan_main(br"\usepackage{alpha}");
     resolve(&mut lock, &index);
     hydrate_lock(
         &mut lock,

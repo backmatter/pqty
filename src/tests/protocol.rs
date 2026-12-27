@@ -1,3 +1,15 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use crate::tests::{scan_main, temporary_test_root};
+use crate::{
+    CONVERGENCE_REPORT_SCHEMA, ConvergenceReport, ENVIRONMENT_SCHEMA, InputTrace, LOCK_SCHEMA,
+    LockFile, LockStage, PROGRESS_SCHEMA, PackageByteSource, ResolvedEnvironment,
+    TRACE_REPORT_SCHEMA, TRACE_SCHEMA, TlpdbIndex, TraceReport, UnresolvedTraceInput, hydrate_lock,
+    read_lock, read_trace, resolve, stable_convergence_report, validate_lock,
+};
+
 #[test]
 fn machine_readable_schemas_match_the_rust_protocol_constants() {
     for (text, expected_id, expected_const) in [
@@ -177,12 +189,7 @@ fn golden_v1_artifacts_are_real_outputs_and_remain_readable() {
 
     assert_capabilities_v1();
 
-    let mut source = MemorySourceTree::default();
-    source.insert(
-        VirtualPath::new("main.tex").unwrap(),
-        b"\\usepackage{foo}\n",
-    );
-    let mut scanned = scan_source(&source, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut scanned = scan_main(b"\\usepackage{foo}\n");
     assert_eq!(
         scanned.generated_with,
         format!("pqty {}", env!("CARGO_PKG_VERSION"))
@@ -385,18 +392,6 @@ fn lock_stage_invariants_reject_inconsistent_artifacts() {
             .contains("owned by both")
     );
 }
-use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
-
-use crate::tests::temporary_test_root;
-use crate::{
-    CONVERGENCE_REPORT_SCHEMA, ConvergenceReport, ENVIRONMENT_SCHEMA, InputTrace, LOCK_SCHEMA,
-    LockFile, LockStage, MemorySourceTree, PROGRESS_SCHEMA, PackageByteSource, ResolvedEnvironment,
-    TRACE_REPORT_SCHEMA, TRACE_SCHEMA, TlpdbIndex, TraceReport, UnresolvedTraceInput, VirtualPath,
-    hydrate_lock, read_lock, read_trace, resolve, scan_source, stable_convergence_report,
-    validate_lock,
-};
 
 fn assert_capabilities_v1() {
     let mut capabilities =

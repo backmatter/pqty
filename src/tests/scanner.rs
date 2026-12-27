@@ -1,3 +1,8 @@
+use std::fs;
+
+use crate::tests::temporary_test_root;
+use crate::{LockFile, TlpdbIndex, scan_commands, scan_project};
+
 #[test]
 fn ignores_commented_and_escaped() {
     // A commented \usepackage is not seen; an escaped \% is not a comment.
@@ -123,10 +128,6 @@ fn argument_scan_stops_at_blank_line() {
         commands[0].1.required
     );
 }
-use std::fs;
-
-use crate::tests::temporary_test_root;
-use crate::{LockFile, TlpdbIndex, scan_commands, scan_project};
 
 #[test]
 fn short_verbatim_delimiters_skip_examples_and_can_be_deleted() {

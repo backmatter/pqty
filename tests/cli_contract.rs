@@ -484,7 +484,8 @@ fn a_missing_entry_file_is_named_with_and_without_input_roots() {
 #[test]
 fn environment_export_is_atomic_and_matches_stdout() {
     let (root, tlpdb) = create_fixture();
-    let (exact_lock, _) = run_resolution_commands(&root, &tlpdb);
+    lock_local_fixture(&root, &tlpdb);
+    let exact_lock = root.join("pqty.lock");
     let destination = root.join("environment.json");
     fs::write(&destination, b"previous environment").expect("previous environment");
     let stdout = run_ok(pqty(&root).arg("env").arg("--lock").arg(&exact_lock)).stdout;

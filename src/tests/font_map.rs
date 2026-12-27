@@ -1,7 +1,7 @@
-use super::{make_test_tree_writable, temporary_test_root};
+use super::{assert_schema, make_test_tree_writable, scan_main, temporary_test_root};
 use crate::{
-    FontMapKind, FontMapManifest, MemorySourceTree, PackageByteSource, PackageRegistry, TlpdbIndex,
-    VirtualPath, hydrate_lock, resolve, scan_source,
+    FontMapKind, FontMapManifest, PackageByteSource, PackageRegistry, TlpdbIndex, hydrate_lock,
+    resolve,
 };
 use std::{fs, path::Path};
 const METADATA: &str = include_str!("../../tests/fixtures/font-maps/texlive.tlpdb");
@@ -17,9 +17,7 @@ fn fixture() -> (std::path::PathBuf, TlpdbIndex, crate::LockFile) {
             fs::write(path, b"% package data\n").unwrap();
         }
     }
-    let mut source = MemorySourceTree::default();
-    source.insert(VirtualPath::new("main.tex").unwrap(), br"\usepackage{demo}");
-    let mut lock = scan_source(&source, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut lock = scan_main(br"\usepackage{demo}");
     resolve(&mut lock, &index);
     hydrate_lock(
         &mut lock,
@@ -59,13 +57,10 @@ fn typed_maps_preserve_templates_types_and_cross_provider_files_without_changing
         concrete.tds_path.as_deref(),
         Some("fonts/map/dvipdfmx/demo/morisawa5.map")
     );
-    let schema: serde_json::Value =
-        serde_json::from_str(include_str!("../../schemas/pqty.font-maps.schema.json")).unwrap();
-    jsonschema::draft202012::meta::validate(&schema).unwrap();
-    jsonschema::validator_for(&schema)
-        .unwrap()
-        .validate(&serde_json::to_value(&maps).unwrap())
-        .unwrap();
+    assert_schema(
+        include_str!("../../schemas/pqty.font-maps.schema.json"),
+        &maps,
+    );
     let mut changed = maps.clone();
     changed.maps.pop();
     assert!(changed.validate(&lock, &index).is_err());

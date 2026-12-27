@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256, Sha512};
 
-use super::{make_test_tree_writable, temporary_test_root};
+use super::{assert_schema, make_test_tree_writable, scan_main, temporary_test_root};
 use crate::publish::{BuildReport, TexliveImport, build, check, sign};
 use crate::registry::SigningKey;
 use crate::store::ArtifactCache;
 use crate::{
-    Artifact, ArtifactFormat, LinkMode, LockFile, MemorySourceTree, PackageByteSource,
-    PackageHistory, PackageRegistry as _, PackageRequest, PqtyError, RegistryClient, RegistryKind,
-    RegistryLocation, ResolvedEnvironment, TlpdbIndex, VirtualPath, hydrate_lock,
-    materialize_from_store, resolve, scan_source, validate_materialized_lock,
+    Artifact, ArtifactFormat, LinkMode, LockFile, PackageByteSource, PackageHistory,
+    PackageRegistry as _, PackageRequest, PqtyError, RegistryClient, RegistryKind,
+    RegistryLocation, ResolvedEnvironment, TlpdbIndex, hydrate_lock, materialize_from_store,
+    resolve, validate_materialized_lock,
 };
 
 const SNAPSHOT: &str = "2026-07-26";
@@ -185,7 +185,7 @@ impl Fixture {
 
     fn lock(&self, source: &str, packages: &[&str]) -> LockFile {
         let index = self.index(packages);
-        let mut lock = scan(source);
+        let mut lock = scan_main(source);
         resolve(&mut lock, &index);
         hydrate_lock(
             &mut lock,
@@ -281,12 +281,6 @@ fn signer() -> SigningKey {
     SigningKey::parse(&"1f".repeat(32)).unwrap()
 }
 
-fn scan(source: &str) -> LockFile {
-    let mut tree = MemorySourceTree::default();
-    tree.insert(VirtualPath::new("main.tex").unwrap(), source.as_bytes());
-    scan_source(&tree, VirtualPath::new("main.tex").unwrap()).unwrap()
-}
-
 fn providers(lock: &LockFile) -> Vec<&str> {
     lock.closure
         .iter()
@@ -346,7 +340,7 @@ fn a_published_registry_locks_and_installs_with_the_golden_v2_protocol() {
             include_str!("../../tests/golden/v2/environment.json"),
         ),
     ] {
-        validate(schema, &actual);
+        assert_schema(schema, &actual);
         let mut golden: serde_json::Value = serde_json::from_str(golden).unwrap();
         if let Some(producer) = actual.get("generated_with") {
             golden["generated_with"] = producer.clone();
@@ -356,30 +350,24 @@ fn a_published_registry_locks_and_installs_with_the_golden_v2_protocol() {
     }
 }
 
-fn validate(schema: &str, value: &serde_json::Value) {
-    let schema: serde_json::Value = serde_json::from_str(schema).unwrap();
-    jsonschema::draft202012::meta::validate(&schema).unwrap();
-    jsonschema::draft202012::validate(&schema, value).unwrap_or_else(|error| panic!("{error}"));
-}
-
 #[test]
 fn published_documents_match_their_schemas() {
     let fixture = Fixture::new("registry-schemas");
     fixture.publish(SNAPSHOT).unwrap();
     let read = |path: &str| fs::read(fixture.output().join(path)).unwrap();
     let root: serde_json::Value = serde_json::from_slice(&read("registry.json")).unwrap();
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.registry-root.schema.json"),
         &root,
     );
     sign(&fixture.output(), &signer(), NOW).unwrap();
     let signed: serde_json::Value = serde_json::from_slice(&read("registry.json")).unwrap();
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.registry-signed.schema.json"),
         &signed,
     );
     let text: serde_json::Value = serde_json::from_str(signed["signed"].as_str().unwrap()).unwrap();
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.registry-root.schema.json"),
         &text,
     );
@@ -388,7 +376,7 @@ fn published_documents_match_their_schemas() {
         .read_to_end(&mut snapshot)
         .unwrap();
     let snapshot: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.registry-snapshot.schema.json"),
         &snapshot,
     );
@@ -399,9 +387,10 @@ fn published_documents_match_their_schemas() {
     assert_eq!(base["actions"], serde_json::json!(["addMap base.map"]));
     assert!(base.get("dependencies").is_none());
     for name in ["base", "venue", "fork"] {
-        validate(
+        assert_schema(
             include_str!("../../schemas/pqty.registry-package.schema.json"),
-            &serde_json::from_slice(&read(&format!("packages/{name}.json"))).unwrap(),
+            &serde_json::from_slice::<serde_json::Value>(&read(&format!("packages/{name}.json")))
+                .unwrap(),
         );
     }
     let urls = &snapshot["packages"]["venue"]["artifacts"][0]["urls"];
@@ -420,7 +409,7 @@ fn packages_from_outside_the_distribution_are_suggested_until_selected() {
     fixture.publish(SNAPSHOT).unwrap();
 
     let index = fixture.index(&[]);
-    let mut lock = scan("\\usepackage{venue_2026}\\usepackage{shared}\n");
+    let mut lock = scan_main("\\usepackage{venue_2026}\\usepackage{shared}\n");
     resolve(&mut lock, &index);
     assert_eq!(providers(&lock), ["shared"]);
     assert_eq!(lock.unresolved[0].name, "venue_2026");
@@ -573,7 +562,7 @@ fn a_package_that_texlive_dropped_leaves_new_snapshots_only() {
 
     let owner = |snapshot| {
         let index = fixture.client().load(Some(snapshot), &[]).unwrap();
-        let mut lock = scan("\\usepackage{base}\n");
+        let mut lock = scan_main("\\usepackage{base}\n");
         resolve(&mut lock, &index);
         providers(&lock).join(" ")
     };
@@ -623,8 +612,9 @@ fn publishing_protects_names_and_files_that_belong_to_others() {
             "shared.sty",
             "ships shared.sty, which belongs to shared",
         ),
+        // Sorts after `venue`: packages are published in name order.
         (
-            "other",
+            "zzz",
             released,
             "venue_2026.sty",
             "ships venue_2026.sty, which belongs to venue",
@@ -644,12 +634,6 @@ fn publishing_protects_names_and_files_that_belong_to_others() {
         ),
     ] {
         let fixture = Fixture::new("registry-ownership");
-        // Published in name order, so `other` comes before `venue`.
-        let name = if file == "venue_2026.sty" {
-            "zzz"
-        } else {
-            name
-        };
         fixture.community(name, "1", fields, &[(file, "% style\n")]);
         let error = message(fixture.publish(SNAPSHOT));
         assert!(error.contains(expected), "{error}");
@@ -712,13 +696,14 @@ fn libraries_and_fonts_are_found_by_name_and_missing_fonts_are_reported() {
     assert_eq!(lock.unresolved[0].name, "Absent Sans");
     assert_eq!(lock.unresolved[0].source.line, 3);
     validate_materialized_lock(&lock).unwrap();
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.lock.v2.schema.json"),
-        &serde_json::to_value(&lock).unwrap(),
+        &lock,
     );
 }
 
-/// Serve a directory over loopback HTTP until the listener is dropped.
+/// Serve a directory over loopback HTTP from a detached thread until the test
+/// process exits.
 fn serve(directory: PathBuf) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -761,7 +746,7 @@ fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
     );
     assert!(error.contains("offline mode requires"), "{error}");
     let index = online.load(Some("latest"), &selected).unwrap();
-    let mut lock = scan("\\usepackage{venue_2025}\n");
+    let mut lock = scan_main("\\usepackage{venue_2025}\n");
     resolve(&mut lock, &index);
 
     // Everything a lock needs is now cached.
@@ -897,7 +882,7 @@ fn registry_packages_can_join_a_texlive_database() {
     };
 
     let index = load(&["venue@2025"]).unwrap();
-    let mut lock = scan("\\usepackage{venue_2025,shared}\n");
+    let mut lock = scan_main("\\usepackage{venue_2025,shared}\n");
     resolve(&mut lock, &index);
     let source = PackageByteSource::Layered {
         texlive: Box::new(PackageByteSource::Remote {
@@ -910,13 +895,13 @@ fn registry_packages_can_join_a_texlive_database() {
     };
     hydrate_lock(&mut lock, &index, &source, &fixture.root.join("store")).unwrap();
     validate_materialized_lock(&lock).unwrap();
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.lock.v2.schema.json"),
-        &serde_json::to_value(&lock).unwrap(),
+        &lock,
     );
-    validate(
+    assert_schema(
         include_str!("../../schemas/pqty.env.v2.schema.json"),
-        &serde_json::to_value(ResolvedEnvironment::from_lock(&lock).unwrap()).unwrap(),
+        &ResolvedEnvironment::from_lock(&lock).unwrap(),
     );
     let origins = lock
         .closure
@@ -949,14 +934,14 @@ fn registry_packages_can_join_a_texlive_database() {
         .load_locked(Some(texlive()), &lock.registries[1], &lock.selections)
         .unwrap();
     assert_eq!(locked.registries(), lock.registries);
-    let mut again = scan("\\usepackage{venue_2025,shared}\n");
+    let mut again = scan_main("\\usepackage{venue_2025,shared}\n");
     resolve(&mut again, &locked);
     assert_eq!(providers(&again), ["shared", "venue"]);
 
     // Selecting is still explicit, and still replaces files on purpose.
     let index = load(&[]).unwrap();
     assert_eq!(index.suggestions("venue_2026.sty"), ["venue"]);
-    let mut lock = scan("\\usepackage{shared}\n");
+    let mut lock = scan_main("\\usepackage{shared}\n");
     resolve(&mut lock, &load(&["fork"]).unwrap());
     assert_eq!(providers(&lock), ["fork"]);
     let error = message(load(&["base"]));

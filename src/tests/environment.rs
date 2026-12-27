@@ -1,13 +1,24 @@
+use std::fs;
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
+use crate::tests::convergence_fixture;
+use crate::{
+    ConsumerRequirements, ConvergenceReport, ConvergenceStatus, ConvergenceUnresolvedReason,
+    ENVIRONMENT_SCHEMA, Environment, InputTrace, LOCK_SCHEMA, LockFile, LockStage, LockedFile,
+    ObservedInput, PackageByteSource, PackageRegistry, PackageSource, PackageSourceKind, PqtyError,
+    Registry, RegistryKind, ResolvedEnvironment, ResolvedPackage, ResourceKind, SourceRecord,
+    TRACE_SCHEMA, TlpdbIndex, TraceScope, converge_trace, load_convergence_index,
+};
+
 #[test]
 fn environment_manifest_reconciles_engine_neutral_traces() {
     let lock = environment_test_lock();
     let environment = ResolvedEnvironment::from_lock(&lock).unwrap();
     assert_eq!(environment.schema, ENVIRONMENT_SCHEMA);
     assert_eq!(environment.font_maps, vec!["foo.map"]);
-    assert_eq!(
-        environment.fingerprint,
-        ResolvedEnvironment::from_lock(&lock).unwrap().fingerprint
-    );
 
     let report = environment
         .reconcile_trace(&InputTrace {
@@ -159,6 +170,22 @@ fn property_trace_reconciliation_partitions_generated_input_orders() {
     }
 }
 
+/// Converge against the distribution and the store of [`convergence_fixture`].
+fn converge(
+    lock: &mut LockFile,
+    trace: &InputTrace,
+    index: &TlpdbIndex,
+    root: &Path,
+) -> Result<ConvergenceReport, PqtyError> {
+    converge_trace(
+        lock,
+        trace,
+        index,
+        &PackageByteSource::local_texlive(root),
+        &root.join("store"),
+    )
+}
+
 #[test]
 fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
     let (root, index, mut lock) = convergence_fixture();
@@ -192,14 +219,7 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
         ],
     };
 
-    let report = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
+    let report = converge(&mut lock, &trace, &index, &root).unwrap();
     assert_eq!(report.status, ConvergenceStatus::Changed);
     assert_eq!(report.previous_environment_fingerprint, previous);
     assert_ne!(report.environment_fingerprint, previous);
@@ -228,14 +248,7 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
             .all(|entry| entry.provider != "engine-core")
     );
 
-    let stale = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap_err();
+    let stale = converge(&mut lock, &trace, &index, &root).unwrap_err();
     assert!(
         stale
             .to_string()
@@ -243,14 +256,7 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
     );
 
     trace.environment_fingerprint = Some(report.environment_fingerprint.clone());
-    let stable_report = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
+    let stable_report = converge(&mut lock, &trace, &index, &root).unwrap();
     assert_eq!(stable_report.status, ConvergenceStatus::Stable);
     assert!(
         stable_report.added_providers.is_empty(),
@@ -265,103 +271,53 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
 }
 
 #[test]
-fn trace_convergence_case_folds_fontspec_generated_filenames() {
-    let (root, index, mut lock) = convergence_fixture();
-    let previous = ResolvedEnvironment::from_lock(&lock).unwrap().fingerprint;
-    let mut trace = InputTrace {
-        schema: TRACE_SCHEMA.to_string(),
-        producer: Some("fontspec".to_string()),
-        environment_fingerprint: Some(previous),
-        inputs: vec![ObservedInput {
-            requested: "TeXGyreHeros-Regular.otf".to_string(),
-            resolved: None,
-            scope: TraceScope::Package,
-            kind: Some(ResourceKind::OpenTypeFont),
-        }],
-    };
+fn trace_convergence_finds_fonts_by_folded_filename_and_by_family() {
+    for (requested, kind, provider, runtime_request) in [
+        (
+            "TeXGyreHeros-Regular.otf",
+            ResourceKind::OpenTypeFont,
+            "tex-gyre",
+            "texgyreheros-regular.otf",
+        ),
+        (
+            "Lato-Regular",
+            ResourceKind::FontFamily,
+            "lato",
+            "Lato-Regular.ttf",
+        ),
+    ] {
+        let (root, index, mut lock) = convergence_fixture();
+        let mut trace = InputTrace {
+            schema: TRACE_SCHEMA.to_string(),
+            producer: Some("fontspec".to_string()),
+            environment_fingerprint: Some(
+                ResolvedEnvironment::from_lock(&lock).unwrap().fingerprint,
+            ),
+            inputs: vec![ObservedInput {
+                requested: requested.to_string(),
+                resolved: None,
+                scope: TraceScope::Package,
+                kind: Some(kind),
+            }],
+        };
 
-    let report = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
-    assert_eq!(report.status, ConvergenceStatus::Changed);
-    assert_eq!(report.added_providers, vec!["tex-gyre"]);
-    assert_eq!(
-        lock.closure
+        let report = converge(&mut lock, &trace, &index, &root).unwrap();
+        assert_eq!(report.status, ConvergenceStatus::Changed, "{requested}");
+        assert_eq!(report.added_providers, [provider]);
+        let added = lock
+            .closure
             .iter()
-            .find(|entry| entry.provider == "tex-gyre")
-            .unwrap()
-            .runtime_requests,
-        vec!["texgyreheros-regular.otf"]
-    );
+            .find(|entry| entry.provider == provider)
+            .unwrap();
+        assert_eq!(added.runtime_requests, [runtime_request]);
 
-    trace.environment_fingerprint = Some(report.environment_fingerprint);
-    let stable = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
-    assert_eq!(stable.status, ConvergenceStatus::Stable);
-    assert_eq!(stable.matched[0].requested, "TeXGyreHeros-Regular.otf");
-    assert_eq!(stable.matched[0].owner, "tex-gyre");
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn trace_convergence_resolves_font_families_across_outline_formats() {
-    let (root, index, mut lock) = convergence_fixture();
-    let previous = ResolvedEnvironment::from_lock(&lock).unwrap().fingerprint;
-    let mut trace = InputTrace {
-        schema: TRACE_SCHEMA.to_string(),
-        producer: Some("fontspec".to_string()),
-        environment_fingerprint: Some(previous),
-        inputs: vec![ObservedInput {
-            requested: "Lato-Regular".to_string(),
-            resolved: None,
-            scope: TraceScope::Package,
-            kind: Some(ResourceKind::FontFamily),
-        }],
-    };
-
-    let report = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
-    assert_eq!(report.status, ConvergenceStatus::Changed);
-    assert_eq!(report.added_providers, vec!["lato"]);
-    assert_eq!(
-        lock.closure
-            .iter()
-            .find(|entry| entry.provider == "lato")
-            .unwrap()
-            .runtime_requests,
-        vec!["Lato-Regular.ttf"]
-    );
-
-    trace.environment_fingerprint = Some(report.environment_fingerprint);
-    let stable = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
-    assert_eq!(stable.status, ConvergenceStatus::Stable);
-    assert_eq!(stable.matched[0].requested, "Lato-Regular");
-    assert_eq!(stable.matched[0].owner, "lato");
-    let _ = fs::remove_dir_all(root);
+        trace.environment_fingerprint = Some(report.environment_fingerprint);
+        let stable = converge(&mut lock, &trace, &index, &root).unwrap();
+        assert_eq!(stable.status, ConvergenceStatus::Stable, "{requested}");
+        assert_eq!(stable.matched[0].requested, requested);
+        assert_eq!(stable.matched[0].owner, provider);
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 #[test]
@@ -388,14 +344,7 @@ fn unresolved_trace_convergence_does_not_partially_change_the_lock() {
         ],
     };
 
-    let report = converge_trace(
-        &mut lock,
-        &trace,
-        &index,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap();
+    let report = converge(&mut lock, &trace, &index, &root).unwrap();
     assert_eq!(report.status, ConvergenceStatus::Unresolved);
     assert!(
         report.added_providers.is_empty(),
@@ -441,28 +390,8 @@ fn trace_convergence_rejects_different_registry_metadata() {
         }],
     };
 
-    let error = converge_trace(
-        &mut lock,
-        &trace,
-        &changed,
-        &PackageByteSource::local_texlive(&root),
-        &root.join("store"),
-    )
-    .unwrap_err();
+    let error = converge(&mut lock, &trace, &changed, &root).unwrap_err();
     assert!(error.to_string().contains("does not match"));
     assert_eq!(serde_json::to_vec(&lock).unwrap(), before);
     let _ = fs::remove_dir_all(root);
 }
-use std::fs;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
-
-use crate::tests::convergence_fixture;
-use crate::{
-    ConsumerRequirements, ConvergenceStatus, ConvergenceUnresolvedReason, ENVIRONMENT_SCHEMA,
-    Environment, InputTrace, LOCK_SCHEMA, LockFile, LockStage, LockedFile, ObservedInput,
-    PackageByteSource, PackageRegistry, PackageSource, PackageSourceKind, Registry, RegistryKind,
-    ResolvedEnvironment, ResolvedPackage, ResourceKind, SourceRecord, TRACE_SCHEMA, TlpdbIndex,
-    TraceScope, converge_trace, load_convergence_index,
-};

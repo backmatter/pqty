@@ -3,17 +3,12 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 
 use crate::cli::args::RemoteSelector;
 use crate::cli::command::{refresh_existing_lock, registry_selection_matches};
+use crate::tests::scan_main;
 use crate::{
-    ConsumerRequirements, LockFile, LockStage, LockedFile, MemorySourceTree, MetadataCachePolicy,
-    PackageSource, PackageSourceKind, Registry, RegistryKind, RegistryRequest, ResolvedPackage,
-    ResourceKind, VirtualPath, scan_source, write_lock,
+    ConsumerRequirements, LockFile, LockStage, LockedFile, MetadataCachePolicy, PackageSource,
+    PackageSourceKind, Registry, RegistryKind, RegistryRequest, ResolvedPackage, ResourceKind,
+    write_lock,
 };
-
-fn scanned(source: &[u8]) -> LockFile {
-    let mut tree = MemorySourceTree::default();
-    tree.insert(VirtualPath::new("main.tex").expect("path"), source);
-    scan_source(&tree, VirtualPath::new("main.tex").expect("path")).expect("scan")
-}
 
 fn hydrated(mut lock: LockFile) -> LockFile {
     lock.stage = LockStage::Exact;
@@ -57,10 +52,10 @@ fn hydrated(mut lock: LockFile) -> LockFile {
 fn source_only_changes_refresh_without_resolving_the_closure() {
     let root = tempfile::tempdir().expect("temporary directory");
     let output = root.path().join("pqty.lock");
-    let first = hydrated(scanned(br"\usepackage{foo} first"));
+    let first = hydrated(scan_main(br"\usepackage{foo} first"));
     write_lock(&output, &first).expect("lock");
 
-    let second = scanned(br"\usepackage{foo} second");
+    let second = scan_main(br"\usepackage{foo} second");
     let registry = RegistryRequest {
         url: "https://example.invalid/tlnet/tlpkg/texlive.tlpdb.xz".to_string(),
         snapshot: Some("test".to_string()),
@@ -79,7 +74,7 @@ fn source_only_changes_refresh_without_resolving_the_closure() {
     assert_ne!(first.sources[0].digest, refreshed.sources[0].digest);
     assert_eq!(first.closure[0].integrity, refreshed.closure[0].integrity);
 
-    let changed = scanned(br"\usepackage{foo,bar}");
+    let changed = scan_main(br"\usepackage{foo,bar}");
     assert!(
         refresh_existing_lock(
             &changed,
@@ -91,7 +86,7 @@ fn source_only_changes_refresh_without_resolving_the_closure() {
         )
         .is_none()
     );
-    let input = scanned(br"\usepackage{foo}\input{library}");
+    let input = scan_main(br"\usepackage{foo}\input{library}");
     assert!(
         refresh_existing_lock(
             &input,
@@ -109,10 +104,10 @@ fn source_only_changes_refresh_without_resolving_the_closure() {
 fn consumer_requirement_changes_disable_exact_lock_reuse() {
     let root = tempfile::tempdir().expect("temporary directory");
     let output = root.path().join("pqty.lock");
-    let mut existing = hydrated(scanned(br"\usepackage{foo}"));
+    let mut existing = hydrated(scan_main(br"\usepackage{foo}"));
     existing.consumer_requirements.providers = vec!["foo".to_string()];
     write_lock(&output, &existing).expect("lock");
-    let scanned = scanned(br"\usepackage{foo}");
+    let scanned = scan_main(br"\usepackage{foo}");
     let registry = RegistryRequest {
         url: "https://example.invalid/tlnet/tlpkg/texlive.tlpdb.xz".to_string(),
         snapshot: Some("test".to_string()),
@@ -184,7 +179,7 @@ fn offline_rejects_latest_but_accepts_dated_snapshots() {
 
 #[test]
 fn exact_lock_reuse_requires_the_same_dated_snapshot() {
-    let lock = hydrated(scanned(br"\usepackage{foo}"));
+    let lock = hydrated(scan_main(br"\usepackage{foo}"));
     let same = RegistryRequest {
         url: "https://example.invalid/tlnet/tlpkg/texlive.tlpdb.xz".to_string(),
         snapshot: Some("test".to_string()),

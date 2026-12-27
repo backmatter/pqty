@@ -5,12 +5,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use sha2::{Digest as _, Sha256};
 
-use crate::tests::{make_test_tree_writable, make_test_writable, temporary_test_root};
+use crate::tests::{make_test_tree_writable, make_test_writable, scan_main, temporary_test_root};
 use crate::{
     ConsumerRequirements, Environment, LOCK_SCHEMA, LinkMode, LockFile, LockStage, LockedFile,
-    MemorySourceTree, PackageByteSource, PackageSource, PackageSourceKind, Registry, RegistryKind,
-    ResolvedPackage, ResourceKind, SourceRecord, TlpdbIndex, VirtualPath, hydrate_lock,
-    install_locked, install_locked_with_policy, materialize_from_store, resolve, scan_source,
+    PackageByteSource, PackageSource, PackageSourceKind, Registry, RegistryKind, ResolvedPackage,
+    ResourceKind, SourceRecord, TlpdbIndex, hydrate_lock, install_locked,
+    install_locked_with_policy, materialize_from_store, resolve,
 };
 
 #[test]
@@ -309,7 +309,7 @@ fn recovery_of_a_provider_with_a_wrong_file_list_writes_no_manifest() {
 }
 
 /// Store one provider with one file and return its exact lock.
-fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
+pub(super) fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
     let digest = hex::encode(Sha256::digest(bytes));
     let store_object = store.join(&digest[..2]).join(&digest);
     fs::create_dir_all(store_object.parent().unwrap()).unwrap();
@@ -476,9 +476,7 @@ fn install_uses_the_locked_files_and_then_the_content_store() {
         " texmf-dist/tex/latex/foo/foo.sty\n",
     );
     let index = TlpdbIndex::parse(sample, &root.join("tlpkg/texlive.tlpdb"));
-    let mut source = MemorySourceTree::default();
-    source.insert(VirtualPath::new("main.tex").unwrap(), br"\usepackage{foo}");
-    let mut lock = scan_source(&source, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut lock = scan_main(br"\usepackage{foo}");
     resolve(&mut lock, &index);
     hydrate_lock(
         &mut lock,

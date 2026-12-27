@@ -1,3 +1,16 @@
+use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::path::Path;
+
+use crate::tests::scan_main;
+use crate::{
+    BoundedWriter, ConsumerRequirements, Environment, LOCK_SCHEMA, Location, LockFile, LockStage,
+    ObservedInput, PackageRecord, PackageRegistry, ResourceKind, TlpdbIndex, TraceScope,
+    digest_bytes, normalize_runfile, read_bounded, require_runtime, resolve,
+    tlnet_base_from_tlpdb_url, trace_provider_candidates, validate_lock, validate_portable_path,
+    validate_provider_identifier, validate_tds_path,
+};
+
 #[test]
 fn parses_tlpdb_and_resolves_provider() {
     let sample = concat!(
@@ -121,13 +134,7 @@ fn generic_runtime_requirements_extend_the_exact_closure() {
         " RELOC/tex/latex/firstaid/latex2e-first-aid-for-external-files.ltx\n",
     );
     let index = TlpdbIndex::parse(sample, Path::new("/tmp/tlpkg/texlive.tlpdb"));
-    let mut source = MemorySourceTree::default();
-    source.insert(
-        VirtualPath::new("main.tex").expect("valid path"),
-        b"Hello".as_slice(),
-    );
-    let mut lock = scan_source(&source, VirtualPath::new("main.tex").expect("valid path"))
-        .expect("source scans");
+    let mut lock = scan_main(b"Hello");
     resolve(&mut lock, &index);
     require_runtime(
         &mut lock,
@@ -165,9 +172,7 @@ fn generic_runtime_requirements_reject_absolute_file_requests() {
         "name foo\nrunfiles size=1\n texmf-dist/tex/latex/foo/foo.sty\n",
         Path::new("/tmp/tlpkg/texlive.tlpdb"),
     );
-    let mut source = MemorySourceTree::default();
-    source.insert(VirtualPath::new("main.tex").unwrap(), b"Hello".as_slice());
-    let mut lock = scan_source(&source, VirtualPath::new("main.tex").unwrap()).unwrap();
+    let mut lock = scan_main(b"Hello");
     resolve(&mut lock, &index);
     let error = require_runtime(
         &mut lock,
@@ -420,14 +425,3 @@ fn bounded_reads_and_decompression_writes_reject_oversized_artifacts() {
     writer.write_all(b"abcd").unwrap();
     assert!(writer.write_all(b"e").is_err());
 }
-use std::collections::BTreeSet;
-use std::io::Write as _;
-use std::path::Path;
-
-use crate::{
-    BoundedWriter, ConsumerRequirements, Environment, LOCK_SCHEMA, Location, LockFile, LockStage,
-    MemorySourceTree, ObservedInput, PackageRecord, PackageRegistry, ResourceKind, TlpdbIndex,
-    TraceScope, VirtualPath, digest_bytes, normalize_runfile, read_bounded, require_runtime,
-    resolve, scan_source, tlnet_base_from_tlpdb_url, trace_provider_candidates, validate_lock,
-    validate_portable_path, validate_provider_identifier, validate_tds_path,
-};
