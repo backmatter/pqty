@@ -508,7 +508,7 @@ fn validate_exact_contents(lock: &LockFile) -> Result<(), PqtyError> {
         }
     }
 
-    for (kind, name, extension) in non_local_requests(lock) {
+    for (kind, name, extension, _) in non_local_requests(lock) {
         // A request no provider ships stays recorded as unresolved instead
         // (`fail_on_unresolved_packages`).
         if lock
@@ -559,7 +559,7 @@ fn validate_resolution_requests(lock: &LockFile) -> Result<(), PqtyError> {
         .iter()
         .flat_map(|entry| entry.satisfies.iter().map(String::as_str))
         .collect::<BTreeSet<_>>();
-    for (kind, name, _) in non_local_requests(lock) {
+    for (kind, name, ..) in non_local_requests(lock) {
         let unresolved = lock
             .unresolved
             .iter()
@@ -574,25 +574,31 @@ fn validate_resolution_requests(lock: &LockFile) -> Result<(), PqtyError> {
     Ok(())
 }
 
-fn non_local_requests(lock: &LockFile) -> Vec<(&'static str, &str, &'static str)> {
+/// Every request that a registry has to answer: its kind, name, file extension
+/// and source location.
+pub(crate) fn non_local_requests(
+    lock: &LockFile,
+) -> Vec<(&'static str, &str, &'static str, &Location)> {
     let mut requests = Vec::new();
     if let Some(class) = &lock.document_class
         && class.resolved_path.is_none()
     {
-        requests.push(("class", class.name.as_str(), "cls"));
+        requests.push(("class", class.name.as_str(), "cls", &class.source));
     }
     requests.extend(
         lock.loaded_classes
             .iter()
             .filter(|class| class.resolved_path.is_none())
-            .map(|class| ("class", class.name.as_str(), "cls")),
+            .map(|class| ("class", class.name.as_str(), "cls", &class.source)),
     );
     requests.extend(
         lock.packages
             .iter()
             .filter(|package| package.resolved_path.is_none())
-            .map(|package| ("package", package.name.as_str(), "sty")),
+            .map(|package| ("package", package.name.as_str(), "sty", &package.source)),
     );
+    // `\bibliographystyle{plain}` needs plain.bst in the closure, so that a
+    // consumer needs no system .bst.
     requests.extend(
         lock.bibliographies
             .iter()
@@ -600,7 +606,14 @@ fn non_local_requests(lock: &LockFile) -> Vec<(&'static str, &str, &'static str)
                 matches!(record.kind, BibliographyKind::BibliographyStyle)
                     && record.resolved_path.is_none()
             })
-            .map(|record| ("bibliography-style", record.name.as_str(), "bst")),
+            .map(|record| {
+                (
+                    "bibliography-style",
+                    record.name.as_str(),
+                    "bst",
+                    &record.source,
+                )
+            }),
     );
     requests
 }

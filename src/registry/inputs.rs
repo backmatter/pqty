@@ -5,9 +5,10 @@ use std::{
 };
 
 use super::model::is_texmf_runfile;
+use super::resolution::require_file;
 use crate::{
     InputKind, InputRecord, LockFile, PackageRegistry, ResolvedPackage, UnresolvedRecord,
-    normalize_runfile, resolved_from, validate_tds_path,
+    normalize_runfile, validate_tds_path,
 };
 
 pub(crate) fn has_registry_inputs(lock: &LockFile) -> bool {
@@ -84,16 +85,7 @@ pub(super) fn resolve_graphics(
             continue;
         }
         let (provider, path) = &candidates[0];
-        let entry = closure
-            .entry(provider.clone())
-            .or_insert_with(|| resolved_from(index, provider));
-        entry.direct = true;
-        if !entry.runtime_requests.contains(path) {
-            entry.runtime_requests.push(path.clone());
-        }
-        if !queue.contains(provider) {
-            queue.push_back(provider.clone());
-        }
+        require_file(index, closure, queue, provider, path.clone());
     }
 }
 
@@ -132,16 +124,7 @@ pub(super) fn resolve_requests(
         let Some((provider, file)) = found else {
             continue;
         };
-        let entry = closure
-            .entry(provider.clone())
-            .or_insert_with(|| resolved_from(index, &provider));
-        entry.direct = true;
-        if !entry.runtime_requests.contains(&file) {
-            entry.runtime_requests.push(file);
-        }
-        if !queue.contains(&provider) {
-            queue.push_back(provider);
-        }
+        require_file(index, closure, queue, &provider, file);
     }
 }
 
@@ -185,16 +168,7 @@ pub(super) fn resolve_inputs(
                 && record.source.line == input.source.line)
         });
         if let [(provider, path)] = candidates.as_slice() {
-            let entry = closure
-                .entry(provider.clone())
-                .or_insert_with(|| resolved_from(index, provider));
-            entry.direct = true;
-            if !entry.runtime_requests.contains(path) {
-                entry.runtime_requests.push(path.clone());
-            }
-            if !queue.contains(provider) {
-                queue.push_back(provider.clone());
-            }
+            require_file(index, closure, queue, provider, path.clone());
         } else {
             lock.unresolved.push(UnresolvedRecord {
                 kind: "package".into(),
