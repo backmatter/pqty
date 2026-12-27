@@ -1,10 +1,11 @@
 //! Public, offline projection of verified store bytes for lazy file consumers.
-use std::{collections::BTreeMap, fs::File, io::Write, path::Path};
+use std::{collections::BTreeMap, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
+    file_export::copy_object,
     install::stored_file_digest,
     object::{StoredFile, load_store_manifest, matches_package_digest},
 };
@@ -152,7 +153,7 @@ pub fn export_file_manifest(lock: &LockFile, store: &Path) -> Result<FileManifes
             let size = if let Some(size) = objects.get(digest) {
                 *size
             } else {
-                let size = verify_object(&store.join(&digest[..2]).join(digest), digest)?;
+                let size = copy_object(store, &file.digest, &mut std::io::sink(), false)?;
                 objects.insert(digest.to_string(), size);
                 size
             };
@@ -183,36 +184,6 @@ pub fn export_file_manifest(lock: &LockFile, store: &Path) -> Result<FileManifes
     };
     manifest.fingerprint = manifest.compute_fingerprint()?;
     Ok(manifest)
-}
-
-fn verify_object(path: &Path, expected: &str) -> Result<u64, PqtyError> {
-    if !std::fs::symlink_metadata(path)
-        .map_err(PqtyError::io(path))?
-        .is_file()
-    {
-        return Err(PqtyError::usage(
-            "package store object is not a regular file",
-        ));
-    }
-    let mut file = File::open(path).map_err(PqtyError::io(path))?;
-    if !file.metadata().map_err(PqtyError::io(path))?.is_file() {
-        return Err(PqtyError::usage(
-            "package store object is not a regular file",
-        ));
-    }
-    let (actual, total) = super::stream::copy_hashed(
-        &mut file,
-        &mut std::io::sink(),
-        MAX_ARCHIVE_ENTRY_BYTES,
-        path,
-    )?;
-    if actual != expected {
-        return Err(PqtyError::usage(format!(
-            "corrupt content-addressed store object {}",
-            path.display()
-        )));
-    }
-    Ok(total)
 }
 
 fn account_size(total: &mut u64, size: u64) -> Result<(), PqtyError> {
