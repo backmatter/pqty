@@ -450,8 +450,8 @@ mod tests {
         DEFAULT_TLNET_CONTAINER_FALLBACKS, safe_redirect_target, validate_remote_url,
     };
     use crate::store::object::{
-        STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, ensure_store_object,
-        provider_manifest_digest, read_store_manifest, store_manifest_path, write_store_manifest,
+        STORE_PACKAGE_SCHEMA, StoredFile, StoredPackageManifest, provider_manifest_digest,
+        read_store_manifest, store_manifest_path, store_reader, write_store_manifest,
     };
     use crate::store::registry_cache::{
         publish_tlpdb_cache, read_registry_cache_metadata, registry_cache_paths,
@@ -934,13 +934,13 @@ mod tests {
         let mut workers = Vec::new();
         for _ in 0..8 {
             let root = root.clone();
-            let path = path.clone();
             let digest = digest.clone();
             let content = Arc::clone(&content);
             let barrier = Arc::clone(&barrier);
             workers.push(thread::spawn(move || {
                 barrier.wait();
-                ensure_store_object(&root, &path, &content, &digest)
+                store_reader(&root, &mut content.as_slice(), Some(&digest))
+                    .map(|object| object.created)
             }));
         }
         let winners = workers
