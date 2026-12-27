@@ -674,8 +674,8 @@ pub(crate) struct TexLive {
     pub(crate) dist: PathBuf,
     sysvar: PathBuf,
     sysconfig: PathBuf,
-    var: Option<PathBuf>,
-    config: Option<PathBuf>,
+    var: PathBuf,
+    config: PathBuf,
     cnf_directories: Vec<PathBuf>,
 }
 
@@ -695,8 +695,8 @@ impl TexLive {
             dist: kpse_directory("TEXMFDIST")?,
             sysvar: kpse_directory("TEXMFSYSVAR")?,
             sysconfig: kpse_directory("TEXMFSYSCONFIG")?,
-            var: kpse_directory("TEXMFVAR").ok(),
-            config: kpse_directory("TEXMFCONFIG").ok(),
+            var: kpse_path("TEXMFVAR")?,
+            config: kpse_path("TEXMFCONFIG")?,
             cnf_directories,
         })
     }
@@ -722,8 +722,7 @@ impl TexLive {
             self.sysconfig.clone(),
         ];
         roots.extend(self.engine_tex_roots());
-        roots.extend(self.var.iter().cloned());
-        roots.extend(self.config.iter().cloned());
+        roots.extend([self.var.clone(), self.config.clone()]);
         roots.extend(self.cnf_directories.iter().cloned());
         roots.extend(extra.map(Path::to_path_buf));
         roots.retain(|path| path.is_dir());
@@ -733,9 +732,13 @@ impl TexLive {
     }
 }
 
-fn kpse_directory(name: &str) -> Result<PathBuf> {
+fn kpse_path(name: &str) -> Result<PathBuf> {
     let value = capture(Command::new("kpsewhich").arg(format!("-var-value={name}")))?;
-    let path = PathBuf::from(value.trim());
+    Ok(PathBuf::from(value.trim()))
+}
+
+fn kpse_directory(name: &str) -> Result<PathBuf> {
+    let path = kpse_path(name)?;
     if path.is_dir() {
         Ok(path)
     } else {
