@@ -9,6 +9,7 @@ use std::{
     io::{Seek, SeekFrom, Write},
     path::Path,
 };
+use tempfile::NamedTempFile;
 
 /// Copy one exact TDS path from a verified store to a caller-owned writer.
 ///
@@ -83,6 +84,18 @@ pub fn export_file(
     tds_path: &str,
     output: &Path,
 ) -> Result<ManifestFile, PqtyError> {
+    export_outside_store(store, output, |file| {
+        copy_file(lock, store, tds_path, file, false)
+    })
+}
+
+/// Publish what `copy` writes as `output`, but only after `copy` has checked
+/// the digest of the streamed bytes.
+pub(super) fn export_outside_store(
+    store: &Path,
+    output: &Path,
+    copy: impl FnOnce(&mut NamedTempFile) -> Result<ManifestFile, PqtyError>,
+) -> Result<ManifestFile, PqtyError> {
     let parent = usable_parent(output);
     let resolved_parent = fs::canonicalize(parent).map_err(PqtyError::io(parent))?;
     let resolved_store = fs::canonicalize(store).map_err(PqtyError::io(store))?;
@@ -92,8 +105,7 @@ pub fn export_file(
         ));
     }
     let mut file = temporary_file(output, "file")?;
-    // Private output is published only after its streamed digest is checked.
-    let metadata = copy_file(lock, store, tds_path, &mut file, false)?;
+    let metadata = copy(&mut file)?;
     publish_file(file, output)?;
     Ok(metadata)
 }
