@@ -304,6 +304,30 @@ fn recovery_of_a_provider_with_a_wrong_file_list_writes_no_manifest() {
     install_locked(&lock, &store, &out, LinkMode::Copy).unwrap();
 }
 
+#[test]
+fn a_lock_with_a_wrong_file_list_leaves_the_shared_manifest_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("store");
+    let out = root.path().join("texmf");
+    let lock = single_file_store(&store, b"% foo");
+    let install = |lock: &LockFile| {
+        install_locked_with_policy(lock, &store, &out, LinkMode::Copy, true, false)
+    };
+    let mut wrong = lock.clone();
+    wrong.closure[0].files.push(LockedFile {
+        tds_path: "tex/latex/foo/missing.sty".to_string(),
+        kind: ResourceKind::Tex,
+    });
+    let error = install(&wrong).unwrap_err();
+    assert!(!store.join("quarantine").exists());
+    assert!(
+        error.to_string().contains("locked file index"),
+        "unexpected error: {error}"
+    );
+    // Another project with a correct lock still installs from the same store.
+    install(&lock).unwrap();
+}
+
 /// Store one provider with one file and return its exact lock.
 pub(super) fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
     let digest = hex::encode(Sha256::digest(bytes));

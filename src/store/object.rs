@@ -583,6 +583,17 @@ pub(super) fn load_store_manifest(
     store_dir: &Path,
     entry: &ResolvedPackage,
 ) -> Result<StoredPackageManifest, PqtyError> {
+    let manifest = load_undamaged_manifest(store_dir, entry)?;
+    require_locked_files(&manifest, entry)?;
+    Ok(manifest)
+}
+
+/// Read a manifest that has the locked digest. Its paths can still differ from
+/// a lock whose own file list is wrong; see [`require_locked_files`].
+pub(super) fn load_undamaged_manifest(
+    store_dir: &Path,
+    entry: &ResolvedPackage,
+) -> Result<StoredPackageManifest, PqtyError> {
     let expected = package_digest(entry)?;
     let path = store_manifest_path(store_dir, &expected);
     let manifest = read_store_manifest(&path)?;
@@ -594,13 +605,20 @@ pub(super) fn load_store_manifest(
             path.display()
         )));
     }
-    if !matches_file_index(&manifest.files, entry) {
-        return Err(PqtyError::Usage(format!(
-            "package store manifest for {} does not match the locked file index",
-            entry.provider
-        )));
-    }
     Ok(manifest)
+}
+
+pub(super) fn require_locked_files(
+    manifest: &StoredPackageManifest,
+    entry: &ResolvedPackage,
+) -> Result<(), PqtyError> {
+    if matches_file_index(&manifest.files, entry) {
+        return Ok(());
+    }
+    Err(PqtyError::Usage(format!(
+        "package store manifest for {} does not match the locked file index",
+        entry.provider
+    )))
 }
 
 /// Identity and publication result of one streamed immutable object.
