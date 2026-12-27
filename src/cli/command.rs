@@ -104,8 +104,8 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         }
         Command::FontMaps(args) => run_font_maps(&context, args),
         Command::Languages(args) => run_languages(&context, args),
-        Command::Scan { root } => run_scan(&context, root),
-        Command::Explain { root } => run_explain(&context, root),
+        Command::Scan { root } => run_scan(&context, &root),
+        Command::Explain { root } => run_explain(&context, &root),
         Command::Tree(args) => run_tree(&context, args),
         Command::Why(args) => run_why(&context, args),
         Command::Resolve(args) => run_resolve(&context, args),
@@ -224,7 +224,7 @@ impl ExecutionContext {
         })
     }
 
-    fn scan(&self, root: PathBuf) -> Result<LockFile, PqtyError> {
+    fn scan(&self, root: &Path) -> Result<LockFile, PqtyError> {
         scan_cli_project(root, self.project_root.as_deref(), &self.input_roots)
     }
 }
@@ -462,19 +462,19 @@ fn run_languages(context: &ExecutionContext, args: LanguagesArgs) -> Result<(), 
     )
 }
 
-fn run_scan(context: &ExecutionContext, root: PathBuf) -> Result<(), PqtyError> {
+fn run_scan(context: &ExecutionContext, root: &Path) -> Result<(), PqtyError> {
     let lock = context.scan(root)?;
     validate_lock(&lock)?;
     publish_json(&lock, None)
 }
 
-fn run_explain(context: &ExecutionContext, root: PathBuf) -> Result<(), PqtyError> {
+fn run_explain(context: &ExecutionContext, root: &Path) -> Result<(), PqtyError> {
     print_explanation(&context.scan(root)?);
     Ok(())
 }
 
 fn run_tree(context: &ExecutionContext, args: TreeArgs) -> Result<(), PqtyError> {
-    let mut lock = context.scan(args.root)?;
+    let mut lock = context.scan(&args.root)?;
     let index = context
         .index_source(args.tlpdb, args.tlpdb_url, args.remote)?
         .load()?;
@@ -484,7 +484,7 @@ fn run_tree(context: &ExecutionContext, args: TreeArgs) -> Result<(), PqtyError>
 }
 
 fn run_why(context: &ExecutionContext, args: WhyArgs) -> Result<(), PqtyError> {
-    let mut lock = context.scan(args.root)?;
+    let mut lock = context.scan(&args.root)?;
     let index = context
         .index_source(args.tlpdb, args.tlpdb_url, args.remote)?
         .load()?;
@@ -494,7 +494,7 @@ fn run_why(context: &ExecutionContext, args: WhyArgs) -> Result<(), PqtyError> {
 }
 
 fn run_resolve(context: &ExecutionContext, args: ResolveArgs) -> Result<(), PqtyError> {
-    let mut lock = context.scan(args.root)?;
+    let mut lock = context.scan(&args.root)?;
     let index_source = context.index_source(args.tlpdb, args.tlpdb_url, args.remote)?;
     let index = index_source.load()?;
     resolve(&mut lock, &index);
@@ -541,7 +541,7 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
         store,
         output,
     } = args;
-    let scanned = context.scan(root)?;
+    let scanned = context.scan(&root)?;
     let index_source = context.index_source(tlpdb.clone(), tlpdb_url, remote)?;
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;

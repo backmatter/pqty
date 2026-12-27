@@ -59,10 +59,7 @@ impl FileSystemSourceTree {
                 ))
             })?;
             let absolute = source.root.join(relative.as_str());
-            let canonical = absolute.canonicalize().map_err(|error| PqtyError::Io {
-                path: absolute.clone(),
-                source: error,
-            })?;
+            let canonical = absolute.canonicalize().map_err(PqtyError::io(&absolute))?;
             if !canonical.starts_with(&source.root) || !canonical.is_dir() {
                 return Err(PqtyError::Usage(format!(
                     "input root is not a project directory: {}",
@@ -87,6 +84,26 @@ impl FileSystemSourceTree {
         let candidate = self.root.join(path.as_str());
         let canonical = candidate.canonicalize().ok()?;
         canonical.starts_with(&self.root).then_some(canonical)
+    }
+
+    fn read_search_candidate(
+        &self,
+        candidate: &Path,
+    ) -> io::Result<Option<(VirtualPath, Vec<u8>)>> {
+        let canonical = match candidate.canonicalize() {
+            Ok(path) if path.starts_with(&self.root) && path.is_file() => path,
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(relative) = canonical
+            .strip_prefix(&self.root)
+            .ok()
+            .and_then(normalize_project_path)
+        else {
+            return Ok(None);
+        };
+        fs::read(canonical).map(|bytes| Some((relative, bytes)))
     }
 }
 
@@ -137,12 +154,6 @@ impl SourceTree for FileSystemSourceTree {
     }
 
     fn read_case_folded(&self, path: &VirtualPath) -> io::Result<Option<(VirtualPath, Vec<u8>)>> {
-        self.case_folded(path)
-    }
-}
-
-impl FileSystemSourceTree {
-    fn case_folded(&self, path: &VirtualPath) -> io::Result<Option<(VirtualPath, Vec<u8>)>> {
         let path = Path::new(path.as_str());
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             return Ok(None);
@@ -170,26 +181,6 @@ impl FileSystemSourceTree {
             }
         }
         Ok(None)
-    }
-
-    fn read_search_candidate(
-        &self,
-        candidate: &Path,
-    ) -> io::Result<Option<(VirtualPath, Vec<u8>)>> {
-        let canonical = match candidate.canonicalize() {
-            Ok(path) if path.starts_with(&self.root) && path.is_file() => path,
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let Some(relative) = canonical
-            .strip_prefix(&self.root)
-            .ok()
-            .and_then(normalize_project_path)
-        else {
-            return Ok(None);
-        };
-        fs::read(canonical).map(|bytes| Some((relative, bytes)))
     }
 }
 
@@ -222,10 +213,10 @@ impl SourceTree for MemorySourceTree {
         let Some(name) = requested.file_name().and_then(|name| name.to_str()) else {
             return Ok(None);
         };
-        let mut matches = self
+        Ok(self
             .files
             .iter()
-            .filter(|(candidate, _)| {
+            .find(|(candidate, _)| {
                 let candidate = Path::new(candidate.as_str());
                 candidate.parent() == requested.parent()
                     && candidate
@@ -233,10 +224,6 @@ impl SourceTree for MemorySourceTree {
                         .and_then(|name| name.to_str())
                         .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
             })
-            .collect::<Vec<_>>();
-        matches.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
-        Ok(matches
-            .first()
-            .map(|(path, bytes)| ((*path).clone(), (*bytes).clone())))
+            .map(|(path, bytes)| (path.clone(), bytes.clone())))
     }
 }

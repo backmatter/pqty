@@ -5,7 +5,7 @@ use crate::source::parser::{ParsedCommand, beamer_theme_prefix, scan_commands, s
 use crate::source::requests::{font_name, library_files};
 use crate::source::resolve::{
     canonical_or_original, digest_bytes, enqueue_source_file, normalize_project_path,
-    read_source_file, resolve_tex_input, resolve_with_extensions,
+    read_source_file, resolve_with_extensions,
 };
 use crate::source::tree::FileSystemSourceTree;
 use crate::{
@@ -102,7 +102,10 @@ impl ScanContext {
 /// Returns an error when the root cannot be read or the source graph contains
 /// an invalid project path.
 pub fn scan_project(root: impl AsRef<Path>) -> Result<LockFile, PqtyError> {
-    let root = root.as_ref();
+    scan_beside(root.as_ref(), &[])
+}
+
+fn scan_beside(root: &Path, search_roots: &[PathBuf]) -> Result<LockFile, PqtyError> {
     if !root.is_file() {
         return Err(PqtyError::Usage(format!(
             "root TeX file is missing: {}",
@@ -110,36 +113,18 @@ pub fn scan_project(root: impl AsRef<Path>) -> Result<LockFile, PqtyError> {
         )));
     }
     let root = canonical_or_original(root);
-    let project_root = root
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let source = FileSystemSourceTree::new(project_root)?;
-    let entrypoint = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| PqtyError::Usage("root TeX file has no file name".to_string()))?;
-    scan_source(&source, VirtualPath::new(entrypoint)?)
+    let project_root = root.parent().unwrap_or(Path::new("."));
+    scan_project_at_with_roots(project_root, &root, search_roots)
 }
 
 pub(crate) fn scan_cli_project(
-    root: PathBuf,
+    root: &Path,
     project_root: Option<&Path>,
     search_roots: &[PathBuf],
 ) -> Result<LockFile, PqtyError> {
     match project_root {
-        Some(project_root) => scan_project_at_with_roots(project_root, &root, search_roots),
-        None if search_roots.is_empty() => scan_project(root),
-        None => {
-            let absolute = canonical_or_original(&root);
-            let project_root = absolute
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-            let entry = absolute
-                .file_name()
-                .map(PathBuf::from)
-                .ok_or_else(|| PqtyError::Usage("root TeX file has no file name".to_string()))?;
-            scan_project_at_with_roots(project_root, entry, search_roots)
-        }
+        Some(project_root) => scan_project_at_with_roots(project_root, root, search_roots),
+        None => scan_beside(root, search_roots),
     }
 }
 
@@ -300,33 +285,9 @@ fn handle_command(
             handle_input_if_exists(tree, current_path, command, queue)?;
         }
         "includeonly" => handle_include_only(context, &source, command),
-        "addbibresource" => handle_bibliography(
-            tree,
-            context,
-            current_path,
-            &source,
-            command,
-            &BibliographyKind::AddBibResource,
-            true,
-        )?,
-        "bibliography" => handle_bibliography(
-            tree,
-            context,
-            current_path,
-            &source,
-            command,
-            &BibliographyKind::Bibliography,
-            true,
-        )?,
-        "bibliographystyle" => handle_bibliography(
-            tree,
-            context,
-            current_path,
-            &source,
-            command,
-            &BibliographyKind::BibliographyStyle,
-            false,
-        )?,
+        "addbibresource" | "bibliography" | "bibliographystyle" => {
+            handle_bibliography(tree, context, current_path, &source, command)?;
+        }
         "includegraphics" => {
             handle_graphics(tree, context, current_path, &source, command)?;
         }
@@ -451,15 +412,11 @@ fn handle_inputs(
         InputKind::Input
     };
     for name in command.required.iter().flat_map(|value| split_names(value)) {
-        let resolved = resolve_tex_input(tree, current_path, &name)?;
-        let resolved_path = if let Some(file) = resolved {
-            let path = file.path.as_str().to_string();
-            queue.push_back((file.path, Some(file.bytes)));
-            Some(path)
-        } else {
+        let resolved = resolve_with_extensions(tree, current_path, &name, &["tex"])?;
+        let resolved_path = enqueue_source_file(resolved, queue);
+        if resolved_path.is_none() {
             context.push_unresolved("input", &name, source.clone());
-            None
-        };
+        }
         context.inputs.push(InputRecord {
             kind: kind.clone(),
             name,
@@ -501,16 +458,16 @@ fn handle_bibliography(
     current_path: &VirtualPath,
     source: &Location,
     command: &ParsedCommand,
-    kind: &BibliographyKind,
-    unresolved_is_error: bool,
 ) -> Result<(), PqtyError> {
-    let extensions = match kind {
-        BibliographyKind::BibliographyStyle => &["bst"][..],
-        BibliographyKind::AddBibResource | BibliographyKind::Bibliography => &["bib"][..],
+    let (kind, extension) = match command.name.as_str() {
+        "addbibresource" => (BibliographyKind::AddBibResource, "bib"),
+        "bibliography" => (BibliographyKind::Bibliography, "bib"),
+        _ => (BibliographyKind::BibliographyStyle, "bst"),
     };
     for name in command.required.iter().flat_map(|value| split_names(value)) {
-        let resolved = resolve_with_extensions(tree, current_path, &name, extensions)?;
-        if unresolved_is_error && resolved.is_none() {
+        let resolved = resolve_with_extensions(tree, current_path, &name, &[extension])?;
+        // A registry may still supply the style.
+        if extension == "bib" && resolved.is_none() {
             context.push_unresolved("bibliography", &name, source.clone());
         }
         if let Some(file) = &resolved {

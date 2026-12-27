@@ -128,8 +128,6 @@ pub use path::{SourceTree, VirtualPath};
 mod progress;
 
 mod source;
-#[cfg(test)]
-pub(crate) use source::clean_relative_name;
 pub use source::{
     FileSystemSourceTree, MemorySourceTree, scan_project, scan_project_at,
     scan_project_at_with_roots, scan_source,

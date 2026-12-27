@@ -1,3 +1,18 @@
+use std::fs;
+use std::path::Path;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use sha2::{Digest as _, Sha256};
+
+use crate::tests::{make_test_tree_writable, make_test_writable, temporary_test_root};
+use crate::{
+    ConsumerRequirements, Environment, LOCK_SCHEMA, LinkMode, LockFile, LockStage, LockedFile,
+    MemorySourceTree, PackageByteSource, PackageSource, PackageSourceKind, Registry, RegistryKind,
+    ResolvedPackage, ResourceKind, SourceRecord, TlpdbIndex, VirtualPath, hydrate_lock,
+    install_locked, install_locked_with_policy, materialize_from_store, resolve, scan_source,
+};
+
 #[test]
 fn raw_bundle_extensions_are_rejected_before_reading_their_declared_bodies() {
     use std::io::Write as _;
@@ -587,28 +602,3 @@ fn assert_copy_reuse_without_cache(install_store: &Path, first_out: &Path, lock:
         "an ownership marker cannot hide corrupt installed content"
     );
 }
-
-#[test]
-fn rejects_parent_paths() {
-    assert!(clean_relative_name("../secret").is_none());
-    assert!(clean_relative_name("/tmp/main.tex").is_none());
-    assert_eq!(
-        clean_relative_name("./main.tex").unwrap(),
-        PathBuf::from("main.tex")
-    );
-}
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use sha2::{Digest as _, Sha256};
-
-use crate::tests::{make_test_tree_writable, make_test_writable, temporary_test_root};
-use crate::{
-    ConsumerRequirements, Environment, LOCK_SCHEMA, LinkMode, LockFile, LockStage, LockedFile,
-    MemorySourceTree, PackageByteSource, PackageSource, PackageSourceKind, Registry, RegistryKind,
-    ResolvedPackage, ResourceKind, SourceRecord, TlpdbIndex, VirtualPath, clean_relative_name,
-    hydrate_lock, install_locked, install_locked_with_policy, materialize_from_store, resolve,
-    scan_source,
-};
