@@ -1,8 +1,8 @@
 //! Portable package bytes. No caller needs to know pqty's private store layout.
 use super::install::stored_file_digest;
 use super::object::{
-    StoredPackageManifest, load_store_manifest, package_digest, provider_manifest_digest,
-    store_reader, write_store_manifest,
+    StoredPackageManifest, load_store_manifest, matches_file_index, matches_package_digest,
+    package_digest, store_reader, write_store_manifest,
 };
 use crate::{
     LockFile, MAX_ARCHIVE_ENTRY_BYTES, PqtyError, publish_file, temporary_directory,
@@ -65,23 +65,13 @@ fn validate(bundle: &Bundle) -> Result<BTreeSet<String>, PqtyError> {
             .get(&provider.provider)
             .ok_or_else(|| PqtyError::usage("Package bundle is missing a provider"))?;
         if manifest.schema != super::object::STORE_PACKAGE_SCHEMA
-            || hex::encode(provider_manifest_digest(&manifest.files)?) != package_digest(provider)?
+            || !matches_package_digest(&manifest.files, provider)?
         {
             return Err(PqtyError::usage(
                 "Package bundle provider integrity differs from its lock",
             ));
         }
-        let locked = provider
-            .files
-            .iter()
-            .map(|f| f.tds_path.as_str())
-            .collect::<BTreeSet<_>>();
-        let actual = manifest
-            .files
-            .iter()
-            .map(|f| f.tds_path.as_str())
-            .collect::<BTreeSet<_>>();
-        if locked != actual || actual.len() != manifest.files.len() {
+        if !matches_file_index(&manifest.files, provider) {
             return Err(PqtyError::usage(
                 "Package bundle file index differs from its lock",
             ));

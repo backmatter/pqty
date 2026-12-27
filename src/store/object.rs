@@ -548,6 +548,27 @@ pub(super) fn package_digest(entry: &ResolvedPackage) -> Result<String, PqtyErro
     Ok(hex::encode(digest))
 }
 
+pub(super) fn matches_package_digest(
+    files: &[StoredFile],
+    entry: &ResolvedPackage,
+) -> Result<bool, PqtyError> {
+    Ok(hex::encode(provider_manifest_digest(files)?) == package_digest(entry)?)
+}
+
+/// Whether `files` are exactly the paths the lock lists for its provider.
+pub(super) fn matches_file_index(files: &[StoredFile], entry: &ResolvedPackage) -> bool {
+    let stored = files
+        .iter()
+        .map(|file| file.tds_path.as_str())
+        .collect::<BTreeSet<_>>();
+    let locked = entry
+        .files
+        .iter()
+        .map(|file| file.tds_path.as_str())
+        .collect::<BTreeSet<_>>();
+    stored.len() == files.len() && locked.len() == entry.files.len() && stored == locked
+}
+
 pub(super) fn load_store_manifest(
     store_dir: &Path,
     entry: &ResolvedPackage,
@@ -563,21 +584,7 @@ pub(super) fn load_store_manifest(
             path.display()
         )));
     }
-
-    let locked_paths = entry
-        .files
-        .iter()
-        .map(|file| file.tds_path.as_str())
-        .collect::<BTreeSet<_>>();
-    let stored_paths = manifest
-        .files
-        .iter()
-        .map(|file| file.tds_path.as_str())
-        .collect::<BTreeSet<_>>();
-    if locked_paths.len() != entry.files.len()
-        || stored_paths.len() != manifest.files.len()
-        || locked_paths != stored_paths
-    {
+    if !matches_file_index(&manifest.files, entry) {
         return Err(PqtyError::Usage(format!(
             "package store manifest for {} does not match the locked file index",
             entry.provider

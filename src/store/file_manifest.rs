@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     install::stored_file_digest,
-    object::{StoredFile, load_store_manifest, package_digest, provider_manifest_digest},
+    object::{StoredFile, load_store_manifest, matches_package_digest},
 };
 use crate::{
     LockFile, MAX_ARCHIVE_ENTRY_BYTES, MAX_CLOSURE_EXPANDED_BYTES, MAX_CLOSURE_RUNFILES, PqtyError,
@@ -91,7 +91,7 @@ impl FileManifest {
             let files = providers
                 .remove(provider.provider.as_str())
                 .unwrap_or_default();
-            if hex::encode(provider_manifest_digest(&files)?) != package_digest(provider)? {
+            if !matches_package_digest(&files, provider)? {
                 return Err(PqtyError::usage(
                     "package-file manifest digests differ from locked provider integrity",
                 ));
