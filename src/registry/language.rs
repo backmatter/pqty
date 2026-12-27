@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::model::matches_request;
 use crate::{
     LockFile, PackageRegistry, PqtyError, Registry, TlpdbIndex, normalize_runfile, require_runtime,
     validate_tds_path,
@@ -99,6 +100,33 @@ impl HyphenationDeclaration {
         }
         Ok(())
     }
+
+    fn names(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.name).chain(self.synonyms.iter().filter(|name| **name != self.name))
+    }
+
+    fn files(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.loader)
+            .chain(&self.patterns)
+            .chain(&self.exceptions)
+    }
+
+    /// The declaration with every file name replaced by what `path` finds.
+    fn with_paths(
+        &self,
+        path: impl Fn(&String) -> Result<String, PqtyError>,
+    ) -> Result<Self, PqtyError> {
+        Ok(Self {
+            loader: path(&self.loader)?,
+            patterns: self.patterns.iter().map(&path).collect::<Result<_, _>>()?,
+            exceptions: self
+                .exceptions
+                .iter()
+                .map(&path)
+                .collect::<Result<_, _>>()?,
+            ..self.clone()
+        })
+    }
 }
 
 // Project only declarations backed by the already locked runtime files. No
@@ -109,61 +137,31 @@ pub(crate) fn locked_languages(lock: &LockFile) -> Result<Vec<ResolvedLanguage>,
         .iter()
         .flat_map(|entry| &entry.files)
         .collect::<Vec<_>>();
-    let resolve = |request: &str| -> Result<Option<String>, PqtyError> {
+    let paths = |request: &str| {
         let request = normalize_runfile(request).1;
-        let matches = files
+        files
             .iter()
-            .filter(|file| {
-                if request.contains('/') {
-                    file.tds_path == request
-                } else {
-                    file.tds_path.rsplit('/').next() == Some(request.as_str())
-                }
-            })
-            .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [] => Ok(None),
-            [file] => Ok(Some(file.tds_path.clone())),
-            _ => Err(invalid(format!(
-                "locked language file is ambiguous: {request}"
-            ))),
-        }
+            .filter(|file| matches_request(&file.tds_path, &request))
+            .map(|file| &file.tds_path)
+            .collect::<Vec<_>>()
     };
     let mut languages = BTreeMap::new();
     let mut names = BTreeSet::new();
     for entry in &lock.closure {
         for declaration in &entry.hyphenation {
             declaration.validate()?;
-            let mut declaration = declaration.clone();
-            let requests = std::iter::once(&declaration.loader)
-                .chain(&declaration.patterns)
-                .chain(&declaration.exceptions);
-            if requests
-                .clone()
-                .any(|path| matches!(resolve(path), Ok(None)))
-            {
+            if declaration.files().any(|file| paths(file).is_empty()) {
                 // A declaration alone does not authorize adding another package.
                 // Only complete installed languages are enabled by the consumer.
                 continue;
             }
-            declaration.loader =
-                resolve(&declaration.loader)?.ok_or_else(|| invalid("missing language loader"))?;
-            declaration.patterns = declaration
-                .patterns
-                .iter()
-                .map(|path| resolve(path)?.ok_or_else(|| invalid("missing language pattern")))
-                .collect::<Result<_, _>>()?;
-            declaration.exceptions = declaration
-                .exceptions
-                .iter()
-                .map(|path| resolve(path)?.ok_or_else(|| invalid("missing language exception")))
-                .collect::<Result<_, _>>()?;
-            for name in std::iter::once(&declaration.name).chain(
-                declaration
-                    .synonyms
-                    .iter()
-                    .filter(|synonym| **synonym != declaration.name),
-            ) {
+            let declaration = declaration.with_paths(|file| match paths(file).as_slice() {
+                [path] => Ok((*path).clone()),
+                _ => Err(invalid(format!(
+                    "locked language file is ambiguous: {file}"
+                ))),
+            })?;
+            for name in declaration.names() {
                 if !names.insert(name.clone()) {
                     return Err(invalid(format!(
                         "locked language name is ambiguous: {name}"
@@ -210,13 +208,7 @@ impl LanguageManifest {
     pub fn runtime_files(&self) -> Vec<String> {
         self.languages
             .iter()
-            .flat_map(|language| {
-                let declaration = &language.declaration;
-                std::iter::once(&declaration.loader)
-                    .chain(declaration.patterns.iter())
-                    .chain(declaration.exceptions.iter())
-                    .cloned()
-            })
+            .flat_map(|language| language.declaration.files().cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect()
@@ -236,12 +228,7 @@ impl TlpdbIndex {
         if !names.is_empty() {
             for (provider, package) in &self.packages {
                 for declaration in &package.hyphenation {
-                    for name in std::iter::once(&declaration.name).chain(
-                        declaration
-                            .synonyms
-                            .iter()
-                            .filter(|name| **name != declaration.name),
-                    ) {
+                    for name in declaration.names() {
                         declarations
                             .entry(name)
                             .or_default()
@@ -265,18 +252,7 @@ impl TlpdbIndex {
                 }
                 _ => return Err(invalid(format!("required language {name} is ambiguous"))),
             };
-            let mut declaration = declaration.clone();
-            declaration.loader = self.language_file(&declaration.loader)?;
-            declaration.patterns = declaration
-                .patterns
-                .iter()
-                .map(|file| self.language_file(file))
-                .collect::<Result<_, _>>()?;
-            declaration.exceptions = declaration
-                .exceptions
-                .iter()
-                .map(|file| self.language_file(file))
-                .collect::<Result<_, _>>()?;
+            let declaration = declaration.with_paths(|file| self.language_file(file))?;
             selected.insert(
                 (declaration.name.clone(), provider.clone()),
                 ResolvedLanguage {
@@ -307,13 +283,7 @@ impl TlpdbIndex {
                     .iter()
                     .map(|path| normalize_runfile(path).1)
             })
-            .filter(|path| {
-                if request.contains('/') {
-                    *path == request
-                } else {
-                    path.rsplit('/').next() == Some(request.as_str())
-                }
-            })
+            .filter(|path| matches_request(path, &request))
             .collect::<Vec<_>>();
         match paths.as_slice() {
             [path] => Ok(path.clone()),
@@ -327,7 +297,7 @@ impl TlpdbIndex {
     }
 }
 
-/// Add complete explicit language requirements using the existing v1 lock contract.
+/// Add complete explicit language requirements to a lock.
 ///
 /// Declaration providers and exact loader/pattern/exception paths are persisted
 /// as consumer requirements. Hydrate the resulting lock to verify package bytes.
