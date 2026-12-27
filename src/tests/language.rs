@@ -1,6 +1,4 @@
-use super::{
-    assert_schema, make_test_tree_writable, make_test_writable, scan_main, temporary_test_root,
-};
+use super::{assert_schema, make_test_writable, scan_main};
 use crate::{
     FileManifest, LANGUAGES_SCHEMA, LanguageManifest, PackageByteSource, PackageRegistry,
     TlpdbIndex, export_file_manifest, hydrate_lock, require_languages, resolve,
@@ -216,7 +214,8 @@ fn add_hyphen_parser_checks_metadata_and_retains_optional_and_quoted_fields() {
 
 #[test]
 fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
-    let root = temporary_test_root("language-files");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let index = TlpdbIndex::try_parse(METADATA, Path::new("tlpkg/texlive.tlpdb")).unwrap();
     let mut lock = scan_main(br"\relax");
     resolve(&mut lock, &index);
@@ -232,7 +231,7 @@ fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &store,
     )
     .unwrap();
@@ -315,8 +314,6 @@ fn verified_file_manifest_reproduces_language_lock_and_rejects_tampering() {
     );
     fs::remove_file(&object).unwrap();
     assert!(export_file_manifest(&lock, &store).is_err());
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

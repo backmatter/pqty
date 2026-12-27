@@ -1,4 +1,4 @@
-use super::{make_test_tree_writable, scan_main, temporary_test_root};
+use super::scan_main;
 use crate::{
     MemorySourceTree, PackageByteSource, PackageRegistry, TlpdbIndex, VirtualPath, hydrate_lock,
     require_runtime, resolve, scan_source, validate_lock,
@@ -116,7 +116,8 @@ fn ambiguous_literal_inputs_fail_without_picking_an_owner_or_basename_path() {
 
 #[test]
 fn plain_input_hydrates_cross_provider_inputs_and_data_dependencies() {
-    let root = temporary_test_root("package-data");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let index = TlpdbIndex::parse(METADATA, &root.join("tlpkg/texlive.tlpdb"));
     for provider in [
         "alpha",
@@ -145,7 +146,7 @@ fn plain_input_hydrates_cross_provider_inputs_and_data_dependencies() {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("store"),
     )
     .unwrap();
@@ -164,8 +165,6 @@ fn plain_input_hydrates_cross_provider_inputs_and_data_dependencies() {
             "support"
         ]
     );
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -186,7 +185,8 @@ fn source_scanning_hashes_legacy_bytes_without_reinterpreting_filenames() {
 
 #[test]
 fn missing_literal_input_cannot_be_marked_hydrated_or_succeed_on_retry() {
-    let root = temporary_test_root("missing-literal");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let metadata = METADATA.replace(
         " RELOC/tex/amstex/amstex.tex",
         " RELOC/tex/amstex/amstex.tex\n RELOC/tex/amstex/extra.tex",
@@ -201,7 +201,7 @@ fn missing_literal_input_cannot_be_marked_hydrated_or_succeed_on_retry() {
         let error = hydrate_lock(
             &mut lock,
             &index,
-            &PackageByteSource::local_texlive(&root),
+            &PackageByteSource::local_texlive(root),
             &root.join("store"),
         )
         .unwrap_err();
@@ -212,13 +212,11 @@ fn missing_literal_input_cannot_be_marked_hydrated_or_succeed_on_retry() {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("store"),
     )
     .unwrap();
     validate_lock(&lock).unwrap();
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

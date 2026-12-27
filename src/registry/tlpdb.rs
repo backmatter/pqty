@@ -1062,7 +1062,8 @@ mod installed_files_tests {
 
     #[test]
     fn directory_snapshot_matches_file_lookup_for_links_and_special_paths() {
-        let root = crate::tests::temporary_test_root("installed-file-types");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         fs::create_dir_all(root.join("directory.sty")).unwrap();
         fs::write(root.join("file.sty"), "package").unwrap();
         symlink("file.sty", root.join("link.sty")).unwrap();
@@ -1084,13 +1085,12 @@ mod installed_files_tests {
             let path = root.join(relative);
             assert_eq!(installed.contains(&path), path.is_file(), "{relative}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn exhausted_directory_budget_falls_back_to_file_lookup() {
-        let root = crate::tests::temporary_test_root("installed-directory-budget");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let path = root.join("package.sty");
         fs::write(&path, "package").unwrap();
         let mut installed = InstalledFiles {
@@ -1099,20 +1099,18 @@ mod installed_files_tests {
         };
         assert!(installed.contains(&path));
         assert!(!installed.contains(&root.join("missing.sty")));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn searchable_unlistable_directory_falls_back_to_file_lookup() {
-        let root = crate::tests::temporary_test_root("installed-unlistable-directory");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let path = root.join("package.sty");
         fs::write(&path, "package").unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o111)).unwrap();
+        fs::set_permissions(root, fs::Permissions::from_mode(0o111)).unwrap();
         let expected = path.is_file();
         let actual = InstalledFiles::default().contains(&path);
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::remove_dir_all(root).unwrap();
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(actual, expected);
     }
 }

@@ -1,6 +1,5 @@
 use std::fs;
 
-use crate::tests::temporary_test_root;
 use crate::{LockFile, TlpdbIndex, scan_commands, scan_project};
 
 #[test]
@@ -26,7 +25,8 @@ fn parses_packages_and_options() {
 
 #[test]
 fn local_registry_indexes_only_installed_runfiles() {
-    let root = temporary_test_root("installed-registry-subset");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let tlpdb = root.join("tlpkg/texlive.tlpdb");
     fs::create_dir_all(tlpdb.parent().unwrap()).unwrap();
     let metadata = concat!(
@@ -75,8 +75,6 @@ fn local_registry_indexes_only_installed_runfiles() {
     let added = TlpdbIndex::load_installed(&tlpdb).unwrap();
     assert_eq!(added.provider_of_file("absent.sty"), Some("absent"));
     assert_ne!(added.metadata_digest(), removed.metadata_digest());
-
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -183,15 +181,13 @@ fn short_verbatim_does_not_cross_lines_or_interpret_verbatim_definitions() {
 
 #[test]
 fn beamer_themes_are_packages_only_in_beamer_documents() {
-    let scan = |name: &str, files: &[(&str, &str)]| {
-        let root = temporary_test_root(name);
-        fs::create_dir_all(&root).unwrap();
+    let scan = |files: &[(&str, &str)]| {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         for (path, contents) in files {
             fs::write(root.join(path), contents).unwrap();
         }
-        let lock = scan_project(root.join("main.tex")).unwrap();
-        fs::remove_dir_all(root).unwrap();
-        lock
+        scan_project(root.join("main.tex")).unwrap()
     };
     let names = |lock: &LockFile| {
         lock.packages
@@ -203,20 +199,17 @@ fn beamer_themes_are_packages_only_in_beamer_documents() {
 
     // A wrapper class is only known to load Beamer after the theme was read,
     // and a local theme is project source with dependencies of its own.
-    let lock = scan(
-        "beamer-themes",
-        &[
-            (
-                "main.tex",
-                &format!("\\documentclass{{talk}}{body}\\usetheme{{local}}"),
-            ),
-            ("talk.cls", "\\LoadClass{beamer}"),
-            (
-                "beamerthemelocal.sty",
-                "\\RequirePackage{tikz}\\usefonttheme{serif}",
-            ),
-        ],
-    );
+    let lock = scan(&[
+        (
+            "main.tex",
+            &format!("\\documentclass{{talk}}{body}\\usetheme{{local}}"),
+        ),
+        ("talk.cls", "\\LoadClass{beamer}"),
+        (
+            "beamerthemelocal.sty",
+            "\\RequirePackage{tikz}\\usefonttheme{serif}",
+        ),
+    ]);
     assert_eq!(
         names(&lock),
         [
@@ -235,9 +228,6 @@ fn beamer_themes_are_packages_only_in_beamer_documents() {
     );
 
     // tikzposter defines an unrelated \usetheme.
-    let lock = scan(
-        "poster-themes",
-        &[("main.tex", &format!("\\documentclass{{tikzposter}}{body}"))],
-    );
+    let lock = scan(&[("main.tex", &format!("\\documentclass{{tikzposter}}{body}"))]);
     assert_eq!(names(&lock), [""; 0]);
 }

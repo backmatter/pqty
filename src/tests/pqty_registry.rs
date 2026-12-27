@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256, Sha512};
 
-use super::{assert_schema, make_test_tree_writable, scan_main, temporary_test_root};
+use super::{assert_schema, scan_main};
 use crate::publish::{BuildReport, TexliveImport, build, check, sign};
 use crate::registry::SigningKey;
 use crate::store::ArtifactCache;
@@ -22,23 +22,23 @@ const SNAPSHOT: &str = "2026-07-26";
 
 /// A registry source tree, its published output, and a seeded download cache.
 struct Fixture {
-    root: PathBuf,
+    root: tempfile::TempDir,
     tlpdb: String,
 }
 
 impl Fixture {
     /// TeX Live ships `base` and `shared`; the registry adds `venue` in two
     /// versions, and `fork`, which replaces a TeX Live file on purpose.
-    fn new(label: &str) -> Self {
-        let root = temporary_test_root(label);
-        fs::create_dir_all(root.join("source/packages")).unwrap();
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("source/packages")).unwrap();
         fs::write(
-            root.join("source/registry.toml"),
+            root.path().join("source/registry.toml"),
             "id = \"fixture\"\n[texlive]\nsnapshot = \"2026-07-26\"\nsha256 = \"\"\n",
         )
         .unwrap();
         fs::write(
-            root.join("source/reserved-names.txt"),
+            root.path().join("source/reserved-names.txt"),
             "# CTAN names\nTaken_Name\n",
         )
         .unwrap();
@@ -74,11 +74,11 @@ impl Fixture {
     }
 
     fn cache(&self) -> ArtifactCache {
-        ArtifactCache::at(self.root.join("cache"))
+        ArtifactCache::at(self.root.path().join("cache"))
     }
 
     fn output(&self) -> PathBuf {
-        self.root.join("published")
+        self.root.path().join("published")
     }
 
     fn texlive(&mut self, name: &str, version: &str, files: &[(&str, &str)]) {
@@ -148,7 +148,7 @@ impl Fixture {
         } else {
             "MIT"
         };
-        let directory = self.root.join("source/packages").join(name);
+        let directory = self.root.path().join("source/packages").join(name);
         fs::create_dir_all(&directory).unwrap();
         fs::write(
             directory.join(format!("{version}.toml")),
@@ -161,9 +161,9 @@ impl Fixture {
     }
 
     fn publish(&self, snapshot: &str) -> Result<BuildReport, PqtyError> {
-        let index = TlpdbIndex::parse(&self.tlpdb, &self.root.join("tlpkg/texlive.tlpdb"));
+        let index = TlpdbIndex::parse(&self.tlpdb, &self.root.path().join("tlpkg/texlive.tlpdb"));
         build(
-            &self.root.join("source"),
+            &self.root.path().join("source"),
             &self.output(),
             snapshot,
             &TexliveImport {
@@ -176,7 +176,12 @@ impl Fixture {
     }
 
     fn client(&self) -> RegistryClient {
-        client(&self.output().display().to_string(), &self.root, false).unwrap()
+        client(
+            &self.output().display().to_string(),
+            self.root.path(),
+            false,
+        )
+        .unwrap()
     }
 
     fn index(&self, packages: &[&str]) -> TlpdbIndex {
@@ -191,7 +196,7 @@ impl Fixture {
             &mut lock,
             &index,
             &self.byte_source(),
-            &self.root.join("store"),
+            &self.root.path().join("store"),
         )
         .unwrap();
         lock
@@ -199,7 +204,7 @@ impl Fixture {
 
     fn byte_source(&self) -> PackageByteSource {
         PackageByteSource::Artifacts {
-            cache_dir: self.root.join("cache"),
+            cache_dir: self.root.path().join("cache"),
             offline: true,
             allow_insecure: false,
         }
@@ -207,15 +212,6 @@ impl Fixture {
 
     fn history(&self, name: &str) -> PackageHistory {
         self.client().history(name).unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        if !std::thread::panicking() {
-            make_test_tree_writable(&self.root);
-            fs::remove_dir_all(&self.root).unwrap();
-        }
     }
 }
 
@@ -297,7 +293,7 @@ fn message<T>(result: Result<T, PqtyError>) -> String {
 
 #[test]
 fn a_published_registry_locks_and_installs_with_the_golden_v2_protocol() {
-    let fixture = Fixture::new("registry-golden");
+    let fixture = Fixture::new();
     let report = fixture.publish(SNAPSHOT).unwrap();
     assert_eq!((report.packages, report.community), (4, 2));
     assert_eq!(report.warnings, Vec::<String>::new());
@@ -309,8 +305,14 @@ fn a_published_registry_locks_and_installs_with_the_golden_v2_protocol() {
     assert_eq!(providers(&lock), ["base", "venue"]);
     assert_eq!(lock.registries[0].kind, RegistryKind::Pqty);
 
-    let texmf = fixture.root.join("texmf");
-    materialize_from_store(&lock, &fixture.root.join("store"), &texmf, LinkMode::Copy).unwrap();
+    let texmf = fixture.root.path().join("texmf");
+    materialize_from_store(
+        &lock,
+        &fixture.root.path().join("store"),
+        &texmf,
+        LinkMode::Copy,
+    )
+    .unwrap();
     assert_eq!(
         fs::read_to_string(texmf.join("tex/latex/venue/venue_2026.sty")).unwrap(),
         "\\RequirePackage{base}\n"
@@ -352,7 +354,7 @@ fn a_published_registry_locks_and_installs_with_the_golden_v2_protocol() {
 
 #[test]
 fn published_documents_match_their_schemas() {
-    let fixture = Fixture::new("registry-schemas");
+    let fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     let read = |path: &str| fs::read(fixture.output().join(path)).unwrap();
     let root: serde_json::Value = serde_json::from_slice(&read("registry.json")).unwrap();
@@ -405,7 +407,7 @@ fn published_documents_match_their_schemas() {
 
 #[test]
 fn packages_from_outside_the_distribution_are_suggested_until_selected() {
-    let fixture = Fixture::new("registry-consent");
+    let fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
 
     let index = fixture.index(&[]);
@@ -438,23 +440,23 @@ fn packages_from_outside_the_distribution_are_suggested_until_selected() {
 
 #[test]
 fn publishing_appends_and_never_changes_what_was_published() {
-    let mut fixture = Fixture::new("registry-append");
+    let mut fixture = Fixture::new();
     let first = fixture.publish(SNAPSHOT).unwrap();
     let again = fixture.publish(SNAPSHOT).unwrap();
     assert_eq!((again.digest, again.new_releases), (first.digest, 0));
 
     // Published releases stay publishable without their downloads.
-    let downloads = fixture.root.join("cache");
-    fs::rename(&downloads, fixture.root.join("elsewhere")).unwrap();
+    let downloads = fixture.root.path().join("cache");
+    fs::rename(&downloads, fixture.root.path().join("elsewhere")).unwrap();
     assert!(fixture.publish("2026-07-27").unwrap().unchanged);
-    fs::rename(fixture.root.join("elsewhere"), &downloads).unwrap();
+    fs::rename(fixture.root.path().join("elsewhere"), &downloads).unwrap();
 
     // The same author version with other content needs a new revision.
     let style = &[("venue_2026.sty", "% corrected\n")];
     fixture.community("venue", "2026", "released = \"2026-05-01\"\n", style);
     let error = message(fixture.publish("2026-07-27"));
     assert!(error.contains("add a file with `revision = 2`"), "{error}");
-    let packages = fixture.root.join("source/packages/venue");
+    let packages = fixture.root.path().join("source/packages/venue");
     let corrected = fs::read_to_string(packages.join("2026.toml")).unwrap();
     fixture.community(
         "venue",
@@ -511,7 +513,7 @@ fn publishing_appends_and_never_changes_what_was_published() {
 
 #[test]
 fn an_older_version_added_or_corrected_late_does_not_become_the_default() {
-    let fixture = Fixture::new("registry-late");
+    let fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     fixture.community(
         "venue",
@@ -519,7 +521,7 @@ fn an_older_version_added_or_corrected_late_does_not_become_the_default() {
         "released = \"2024-05-01\"\n",
         &[("venue_2024.sty", "% late\n")],
     );
-    let path = fixture.root.join("source/packages/venue/2025.toml");
+    let path = fixture.root.path().join("source/packages/venue/2025.toml");
     let original = fs::read_to_string(&path).unwrap();
     fixture.community(
         "venue",
@@ -551,7 +553,7 @@ fn an_older_version_added_or_corrected_late_does_not_become_the_default() {
 
 #[test]
 fn a_package_that_texlive_dropped_leaves_new_snapshots_only() {
-    let mut fixture = Fixture::new("registry-dropped");
+    let mut fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     // `base` moved into another package, as l3backend did into l3kernel.
     fixture.tlpdb.clear();
@@ -580,7 +582,7 @@ fn a_package_that_texlive_dropped_leaves_new_snapshots_only() {
 
 #[test]
 fn an_interrupted_build_can_be_repeated() {
-    let fixture = Fixture::new("registry-interrupted");
+    let fixture = Fixture::new();
     let packages = fixture.output().join("packages");
     fs::create_dir_all(&packages).unwrap();
     fs::write(packages.join(".base.json.pqty-write-1"), b"{").unwrap();
@@ -633,7 +635,7 @@ fn publishing_protects_names_and_files_that_belong_to_others() {
             "cannot be `redistributable` while its license is unknown",
         ),
     ] {
-        let fixture = Fixture::new("registry-ownership");
+        let fixture = Fixture::new();
         fixture.community(name, "1", fields, &[(file, "% style\n")]);
         let error = message(fixture.publish(SNAPSHOT));
         assert!(error.contains(expected), "{error}");
@@ -643,7 +645,7 @@ fn publishing_protects_names_and_files_that_belong_to_others() {
 
 #[test]
 fn unprovided_requests_are_reported_to_the_maintainer() {
-    let fixture = Fixture::new("registry-missing");
+    let fixture = Fixture::new();
     fixture.community(
         "other",
         "1",
@@ -658,7 +660,7 @@ fn unprovided_requests_are_reported_to_the_maintainer() {
 
 #[test]
 fn libraries_and_fonts_are_found_by_name_and_missing_fonts_are_reported() {
-    let mut fixture = Fixture::new("registry-requests");
+    let mut fixture = Fixture::new();
     fixture.texlive(
         "tcolorbox",
         "6",
@@ -731,16 +733,16 @@ fn serve(directory: PathBuf) -> String {
 
 #[test]
 fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
-    let fixture = Fixture::new("registry-http");
+    let fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     let path = fixture.output().join("registry.json");
     let unsigned = fs::read_to_string(&path).unwrap();
     sign(&fixture.output(), &signer(), NOW).unwrap();
     let url = serve(fixture.output());
-    let online = client(&url, &fixture.root, false).unwrap();
+    let online = client(&url, fixture.root.path(), false).unwrap();
     let selected = requests(&["venue@2025"]);
     let error = message(
-        client(&url, &fixture.root, true)
+        client(&url, fixture.root.path(), true)
             .unwrap()
             .load(Some(SNAPSHOT), &selected),
     );
@@ -750,7 +752,7 @@ fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
     resolve(&mut lock, &index);
 
     // Everything a lock needs is now cached.
-    let offline = client(&url, &fixture.root, true).unwrap();
+    let offline = client(&url, fixture.root.path(), true).unwrap();
     offline
         .load_locked(None, &lock.registries[0], &lock.selections)
         .unwrap();
@@ -768,7 +770,7 @@ fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
     online
         .load_locked(None, &lock.registries[0], &lock.selections)
         .unwrap();
-    let fresh = client(&url, &fixture.root.join("unaware"), false).unwrap();
+    let fresh = client(&url, &fixture.root.path().join("unaware"), false).unwrap();
     let error = message(fresh.load_locked(None, &lock.registries[0], &lock.selections));
     assert!(
         error.contains("changed the published release venue@2025"),
@@ -786,20 +788,20 @@ fn a_hosted_registry_is_cached_and_may_not_change_what_it_published() {
         error.contains("changed the published snapshot 2026-07-26"),
         "{error}"
     );
-    let fresh = client(&url, &fixture.root.join("fresh"), false).unwrap();
+    let fresh = client(&url, &fixture.root.path().join("fresh"), false).unwrap();
     let error = message(fresh.load(None, &[]));
     assert!(error.contains("checksum mismatch"), "{error}");
 }
 
 #[test]
 fn tampered_unsigned_and_outdated_indexes_are_refused() {
-    let fixture = Fixture::new("registry-trust");
+    let fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     let path = fixture.output().join("registry.json");
     let unsigned = fs::read_to_string(&path).unwrap();
     let url = serve(fixture.output());
     let fresh = |name: &str, now| {
-        client_at(&url, &fixture.root.join(name), false, now)
+        client_at(&url, &fixture.root.path().join(name), false, now)
             .unwrap()
             .load(None, &requests(&["venue"]))
     };
@@ -839,7 +841,7 @@ fn tampered_unsigned_and_outdated_indexes_are_refused() {
     fixture.publish("2026-08-26").unwrap();
     sign(&fixture.output(), &signer(), NOW + DAY).unwrap();
     let load = |now, offline, snapshot| {
-        client_at(&url, &fixture.root.join("seen"), offline, now)
+        client_at(&url, &fixture.root.path().join("seen"), offline, now)
             .unwrap()
             .load(snapshot, &requests(&["venue"]))
     };
@@ -856,15 +858,20 @@ fn tampered_unsigned_and_outdated_indexes_are_refused() {
     assert!(error.contains("404"), "{error}");
     load(NOW + 90 * DAY, true, None).unwrap();
     load(NOW + 90 * DAY, false, Some("2026-08-26")).unwrap();
-    client_at(&url, &fixture.root.join("seen"), false, NOW + 900 * DAY)
-        .unwrap()
-        .load_locked(None, &index.registry(), index.selections())
-        .unwrap();
+    client_at(
+        &url,
+        &fixture.root.path().join("seen"),
+        false,
+        NOW + 900 * DAY,
+    )
+    .unwrap()
+    .load_locked(None, &index.registry(), index.selections())
+    .unwrap();
 }
 
 #[test]
 fn registry_packages_can_join_a_texlive_database() {
-    let mut fixture = Fixture::new("registry-layered");
+    let mut fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     // The project's database is newer than the one the snapshot imported.
     fixture.tlpdb.clear();
@@ -887,13 +894,19 @@ fn registry_packages_can_join_a_texlive_database() {
     let source = PackageByteSource::Layered {
         texlive: Box::new(PackageByteSource::Remote {
             base_url: "https://texlive.example/tlnet".into(),
-            cache_dir: fixture.root.join("cache"),
+            cache_dir: fixture.root.path().join("cache"),
             offline: true,
             allow_insecure: false,
         }),
         artifacts: Box::new(fixture.byte_source()),
     };
-    hydrate_lock(&mut lock, &index, &source, &fixture.root.join("store")).unwrap();
+    hydrate_lock(
+        &mut lock,
+        &index,
+        &source,
+        &fixture.root.path().join("store"),
+    )
+    .unwrap();
     validate_materialized_lock(&lock).unwrap();
     assert_schema(
         include_str!("../../schemas/pqty.lock.v2.schema.json"),
@@ -920,8 +933,8 @@ fn registry_packages_can_join_a_texlive_database() {
         ]
     );
     assert_eq!(lock.registries.len(), 2);
-    let texmf = fixture.root.join("texmf");
-    let store = fixture.root.join("store");
+    let texmf = fixture.root.path().join("texmf");
+    let store = fixture.root.path().join("store");
     materialize_from_store(&lock, &store, &texmf, LinkMode::Copy).unwrap();
     assert_eq!(
         fs::read_to_string(texmf.join("tex/latex/base/base.sty")).unwrap(),
@@ -950,7 +963,7 @@ fn registry_packages_can_join_a_texlive_database() {
 
 #[test]
 fn readers_ignore_new_fields_but_refuse_unknown_required_features() {
-    let fixture = Fixture::new("registry-forward");
+    let fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
     let path = fixture.output().join("packages/venue.json");
     let mut history: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

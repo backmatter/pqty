@@ -1,12 +1,13 @@
-use super::{assert_schema, make_test_tree_writable, scan_main, temporary_test_root};
+use super::{assert_schema, scan_main};
 use crate::{
     FontMapKind, FontMapManifest, PackageByteSource, PackageRegistry, TlpdbIndex, hydrate_lock,
     resolve,
 };
 use std::{fs, path::Path};
 const METADATA: &str = include_str!("../../tests/fixtures/font-maps/texlive.tlpdb");
-fn fixture() -> (std::path::PathBuf, TlpdbIndex, crate::LockFile) {
-    let root = temporary_test_root("font-maps");
+fn fixture() -> (tempfile::TempDir, TlpdbIndex, crate::LockFile) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     fs::create_dir_all(root.join("tlpkg")).unwrap();
     fs::write(root.join("tlpkg/texlive.tlpdb"), METADATA).unwrap();
     let index = TlpdbIndex::load(&root.join("tlpkg/texlive.tlpdb")).unwrap();
@@ -22,15 +23,16 @@ fn fixture() -> (std::path::PathBuf, TlpdbIndex, crate::LockFile) {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("store"),
     )
     .unwrap();
-    (root, index, lock)
+    (temporary, index, lock)
 }
 #[test]
 fn typed_maps_preserve_templates_types_and_cross_provider_files_without_changing_v1() {
-    let (root, index, lock) = fixture();
+    let (temporary, index, lock) = fixture();
+    let root = temporary.path();
     let old = crate::ResolvedEnvironment::from_lock(&lock).unwrap();
     assert_eq!(old.font_maps, ["bitmap.map", "demo.map"]);
     let maps = index.font_map_manifest(&lock).unwrap();
@@ -73,8 +75,6 @@ fn typed_maps_preserve_templates_types_and_cross_provider_files_without_changing
     )
     .unwrap();
     assert!(maps.validate(&lock, &changed).is_err());
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 #[test]
 fn malformed_map_actions_fail_instead_of_dropping_metadata() {

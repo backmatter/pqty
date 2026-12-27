@@ -1,4 +1,4 @@
-use super::{convergence_fixture, make_test_tree_writable, make_test_writable};
+use super::{convergence_fixture, make_test_writable};
 use crate::{copy_verified_file, export_file, export_file_manifest};
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,7 +8,8 @@ use std::{
 
 #[test]
 fn file_export_is_offline_exact_and_atomic_on_corruption_and_missing_paths() {
-    let (root, _, lock) = convergence_fixture();
+    let (temporary, _, lock) = convergence_fixture();
+    let root = temporary.path();
     let store = root.join("store");
     let manifest = export_file_manifest(&lock, &store).unwrap();
     let wanted = manifest
@@ -42,7 +43,7 @@ fn file_export_is_offline_exact_and_atomic_on_corruption_and_missing_paths() {
     assert!(stream.is_empty(), "{stream:?}");
     assert!(export_file(&lock, &store, &wanted.tds_path, &output).is_err());
     assert_eq!(fs::read(&output).unwrap(), bytes);
-    assert!(!fs::read_dir(&root).unwrap().any(|entry| {
+    assert!(!fs::read_dir(root).unwrap().any(|entry| {
         entry
             .unwrap()
             .file_name()
@@ -51,8 +52,6 @@ fn file_export_is_offline_exact_and_atomic_on_corruption_and_missing_paths() {
     }));
     fs::remove_file(object).unwrap();
     assert!(export_file(&lock, &store, &wanted.tds_path, &output).is_err());
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 struct FailingWriter;
 impl Write for FailingWriter {
@@ -65,7 +64,8 @@ impl Write for FailingWriter {
 }
 #[test]
 fn verified_copy_propagates_writer_failures() {
-    let (root, _, lock) = convergence_fixture();
+    let (temporary, _, lock) = convergence_fixture();
+    let root = temporary.path();
     let file = &lock.closure[0].files[0].tds_path;
     assert!(
         copy_verified_file(&lock, &root.join("store"), file, &mut FailingWriter)
@@ -73,6 +73,4 @@ fn verified_copy_propagates_writer_failures() {
             .to_string()
             .contains("expected writer failure")
     );
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }

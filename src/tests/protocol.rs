@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use crate::tests::{scan_main, temporary_test_root};
+use crate::tests::scan_main;
 use crate::{
     CONVERGENCE_REPORT_SCHEMA, ConvergenceReport, ENVIRONMENT_SCHEMA, InputTrace, LOCK_SCHEMA,
     LockFile, LockStage, PROGRESS_SCHEMA, PackageByteSource, ResolvedEnvironment,
@@ -202,7 +202,8 @@ fn golden_v1_artifacts_are_real_outputs_and_remain_readable() {
         serde_json::to_value(&golden_scanned).unwrap()
     );
 
-    let root = temporary_test_root("golden-emission");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let metadata = concat!(
         "name 00texlive.config\n",
         "category TLCore\n",
@@ -234,7 +235,7 @@ fn golden_v1_artifacts_are_real_outputs_and_remain_readable() {
     hydrate_lock(
         &mut exact,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("store"),
     )
     .unwrap();
@@ -267,7 +268,6 @@ fn golden_v1_artifacts_are_real_outputs_and_remain_readable() {
     ))
     .unwrap();
     assert_eq!(serde_json::to_value(report).unwrap(), golden_report);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use sha2::{Digest as _, Sha256};
 
-use crate::tests::{make_test_tree_writable, make_test_writable, scan_main, temporary_test_root};
+use crate::tests::{make_test_tree_writable, make_test_writable, scan_main};
 use crate::{
     ConsumerRequirements, Environment, LOCK_SCHEMA, LinkMode, LockFile, LockStage, LockedFile,
     PackageByteSource, PackageSource, PackageSourceKind, Registry, RegistryKind, ResolvedPackage,
@@ -17,8 +17,8 @@ use crate::{
 fn raw_bundle_extensions_are_rejected_before_reading_their_declared_bodies() {
     use std::io::Write as _;
     for kind in [tar::EntryType::XHeader, tar::EntryType::GNULongName] {
-        let root = temporary_test_root("bundle-extensions");
-        fs::create_dir_all(&root).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
         let source = root.join("main.tex");
         let pdf = root.join("main.pdf");
         fs::write(&source, b"research source").unwrap();
@@ -43,7 +43,6 @@ fn raw_bundle_extensions_are_rejected_before_reading_their_declared_bodies() {
         assert_eq!(fs::read(&source).unwrap(), b"research source");
         assert_eq!(fs::read(&pdf).unwrap(), b"last PDF");
         assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
-        fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -109,7 +108,8 @@ fn write_crafted_bundle(path: &Path, metadata: &serde_json::Value, entries: &[Bu
 
 #[test]
 fn invalid_bundles_are_rejected_before_publication() {
-    let root = temporary_test_root("bundle-negative");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let bytes = b"locked package bytes";
     let lock = single_file_store(&root.join("source-store"), bytes);
     let digest = hex::encode(Sha256::digest(bytes));
@@ -204,14 +204,13 @@ fn invalid_bundles_are_rejected_before_publication() {
     let path = root.join("crafted.tar.gz");
     write_crafted_bundle(&path, &valid, &[BundleEntry::File(object, bytes)]);
     crate::import_bundle(&path, &root.join("store")).unwrap();
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
 fn materialized_tree_replacement_is_transactional() {
-    let root = temporary_test_root("tree");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let store = root.join("store");
     let out = root.join("texmf");
 
@@ -220,10 +219,10 @@ fn materialized_tree_replacement_is_transactional() {
     let digest = hex::encode(Sha256::digest(bytes));
     let store_object = store.join(&digest[..2]).join(&digest);
 
-    assert_materialization_destination_safety(&root, &store, &lock);
+    assert_materialization_destination_safety(root, &store, &lock);
 
     materialize_from_store(&lock, &store, &out, LinkMode::Copy).unwrap();
-    assert_environment_reuse_and_recovery(&root, &store, &out, &lock, bytes);
+    assert_environment_reuse_and_recovery(root, &store, &out, &lock, bytes);
     fs::write(out.join("old-marker"), b"old").unwrap();
     materialize_from_store(&lock, &store, &out, LinkMode::Copy).unwrap();
     let installed = out.join("tex/latex/foo/foo.sty");
@@ -275,8 +274,6 @@ fn materialized_tree_replacement_is_transactional() {
         "the previously published tree must survive a failed replacement"
     );
     assert!(fs::metadata(&installed).unwrap().permissions().readonly());
-    make_test_tree_writable(&root);
-    let _ = fs::remove_dir_all(root);
 }
 
 #[test]
@@ -305,7 +302,6 @@ fn recovery_of_a_provider_with_a_wrong_file_list_writes_no_manifest() {
 
     lock.closure[0].files = locked;
     install_locked(&lock, &store, &out, LinkMode::Copy).unwrap();
-    make_test_tree_writable(root.path());
 }
 
 /// Store one provider with one file and return its exact lock.
@@ -463,7 +459,8 @@ fn assert_materialization_destination_safety(root: &Path, store: &Path, lock: &L
 
 #[test]
 fn install_uses_the_locked_files_and_then_the_content_store() {
-    let root = temporary_test_root("locked-install");
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
     let registry_file = root.join("texmf-dist/tex/latex/foo/foo.sty");
     fs::create_dir_all(registry_file.parent().unwrap()).unwrap();
     fs::write(&registry_file, br"\ProvidesPackage{foo}").unwrap();
@@ -481,7 +478,7 @@ fn install_uses_the_locked_files_and_then_the_content_store() {
     hydrate_lock(
         &mut lock,
         &index,
-        &PackageByteSource::local_texlive(&root),
+        &PackageByteSource::local_texlive(root),
         &root.join("hydrate-store"),
     )
     .unwrap();
@@ -496,7 +493,7 @@ fn install_uses_the_locked_files_and_then_the_content_store() {
         fs::read(first_out.join("tex/latex/foo/foo.sty")).unwrap(),
         br"\ProvidesPackage{foo}"
     );
-    assert_only_copied_trees_match_unread(&lock, &root);
+    assert_only_copied_trees_match_unread(&lock, root);
     let object_digest = hex::encode(Sha256::digest(br"\ProvidesPackage{foo}"));
     let object_path = install_store.join(&object_digest[..2]).join(&object_digest);
     assert!(fs::metadata(&object_path).unwrap().permissions().readonly());
@@ -564,9 +561,6 @@ fn install_uses_the_locked_files_and_then_the_content_store() {
     assert!(!offline_out.exists());
 
     assert_copy_reuse_without_cache(&install_store, &first_out, &lock);
-
-    make_test_tree_writable(&root);
-    fs::remove_dir_all(root).unwrap();
 }
 
 fn assert_only_copied_trees_match_unread(lock: &LockFile, root: &Path) {
