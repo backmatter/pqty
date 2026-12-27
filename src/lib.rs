@@ -154,6 +154,8 @@ pub(crate) use registry::{
 };
 
 mod store;
+#[cfg(test)]
+use store::BoundedWriter;
 pub use store::{
     BUNDLE_SCHEMA, FILE_MANIFEST_SCHEMA, FileManifest, ManifestFile, MaterializeReport,
     PACKAGE_SCHEMA, PackageByteSource, PackageFile, PackageManifest, copy_package_file,
@@ -161,8 +163,6 @@ pub use store::{
     hydrate_lock, import_bundle, install_locked, materialize_from_store, mirror_packages,
     prepare_package, provider_for_file,
 };
-#[cfg(test)]
-use store::{BoundedWriter, take_container_runfile};
 pub(crate) use store::{
     MetadataCachePolicy, RegistryClient, RegistryLocation, RegistryRequest, add_trace_providers,
     byte_source, default_store_dir, fetch_cached_tlpdb, fetch_tlpdb, install_locked_with_policy,

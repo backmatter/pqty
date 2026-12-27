@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,7 +18,6 @@ pub struct MaterializeReport {
     providers: usize,
     files: usize,
     bytes_stored: u64,
-    missing: usize,
     store: PathBuf,
     out: Option<PathBuf>,
 }
@@ -31,7 +28,6 @@ impl MaterializeReport {
             providers: 0,
             files: 0,
             bytes_stored: 0,
-            missing: 0,
             store,
             out,
         }
@@ -47,12 +43,6 @@ impl MaterializeReport {
         println!("store: {}", self.store.display());
         if let Some(out) = &self.out {
             println!("texmf: {}", out.display());
-        }
-        if self.missing > 0 {
-            println!(
-                "warning: {} missing from the byte source",
-                count_noun(self.missing, "runfile", "runfiles")
-            );
         }
     }
 
@@ -75,9 +65,9 @@ impl MaterializeReport {
     }
 
     #[must_use]
-    /// Number of requested runfiles missing from the selected byte source.
+    /// Always 0: runfiles that a local installation lacks are not counted.
     pub fn missing(&self) -> usize {
-        self.missing
+        0
     }
 
     #[must_use]
@@ -91,10 +81,6 @@ impl MaterializeReport {
     pub fn out(&self) -> Option<&Path> {
         self.out.as_deref()
     }
-}
-
-fn count_noun(count: usize, singular: &str, plural: &str) -> String {
-    format!("{count} {}", if count == 1 { singular } else { plural })
 }
 
 /// Where package bytes come from: a local TeX Live tree, or fetched tlnet
@@ -214,15 +200,15 @@ impl RegistryRequest {
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), PqtyError> {
+    /// Check the URL and return the tlnet root it belongs to.
+    pub(crate) fn validate(&self) -> Result<String, PqtyError> {
         validate_remote_url(&self.url, self.allow_insecure)?;
-        if tlnet_base_from_tlpdb_url(&self.url).is_none() {
-            return Err(PqtyError::Usage(format!(
+        tlnet_base_from_tlpdb_url(&self.url).ok_or_else(|| {
+            PqtyError::Usage(format!(
                 "unsupported tlnet metadata URL (expected .../tlpkg/texlive.tlpdb[.xz]): {}",
                 self.url
-            )));
-        }
-        Ok(())
+            ))
+        })
     }
 }
 
@@ -255,16 +241,8 @@ fn texlive_source(
     index: &TlpdbIndex,
 ) -> Result<PackageByteSource, PqtyError> {
     if let Some(registry) = registry {
-        registry.validate()?;
-        let base = tlnet_base_from_tlpdb_url(&registry.url).ok_or_else(|| {
-            PqtyError::Usage(
-                "could not derive tlnet base from --tlpdb-url (expected \
-                 .../tlpkg/texlive.tlpdb[.xz])"
-                    .to_string(),
-            )
-        })?;
         Ok(PackageByteSource::tlnet_with_transport(
-            base,
+            registry.validate()?,
             default_cache_dir().join("containers"),
             registry.cache_policy == MetadataCachePolicy::Offline,
             registry.allow_insecure,
@@ -286,7 +264,6 @@ pub(crate) fn local_source_matches_lock(
     source: &PackageByteSource,
     store: &Path,
 ) -> bool {
-    use sha2::{Digest as _, Sha256};
     let PackageByteSource::Local { texmf_root } = source.of_provider(false) else {
         return false;
     };
@@ -300,9 +277,8 @@ pub(crate) fn local_source_matches_lock(
         };
         manifest.files.iter().all(|file| {
             let path = texmf_root.join(normalize_runfile(&file.tds_path).0);
-            http::read_file_bounded(&path, MAX_ARCHIVE_ENTRY_BYTES).is_ok_and(|bytes| {
-                file.digest == format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
-            })
+            http::read_file_bounded(&path, MAX_ARCHIVE_ENTRY_BYTES)
+                .is_ok_and(|bytes| file.digest == crate::digest_bytes(&bytes))
         })
     })
 }
@@ -317,18 +293,6 @@ pub(crate) fn normalize_runfile(runfile: &str) -> (String, String) {
         .or_else(|| runfile.strip_prefix("texmf-dist/"))
         .unwrap_or(runfile);
     (format!("texmf-dist/{bare}"), bare.to_string())
-}
-
-#[cfg(test)]
-pub(crate) fn take_container_runfile(
-    files: &mut BTreeMap<String, Vec<u8>>,
-    runfile: &str,
-) -> Option<Vec<u8>> {
-    let (placement, bare) = normalize_runfile(runfile);
-    files
-        .remove(&bare)
-        .or_else(|| files.remove(&placement))
-        .or_else(|| files.remove(runfile))
 }
 
 // Visit provider files without retaining their contents between callbacks.
@@ -608,10 +572,7 @@ mod tests {
 
     #[test]
     fn offline_registry_cache_miss_is_clear() {
-        let root = std::env::temp_dir().join(format!(
-            "pqty-registry-cache-miss-test-{}",
-            std::process::id()
-        ));
+        let root = temporary_test_root("registry-cache-miss");
         let error = fetch_tlpdb(
             "https://example.invalid/tlpkg/texlive.tlpdb",
             &root,
@@ -826,6 +787,18 @@ mod tests {
     }
 
     #[test]
+    fn archive_extraction_finds_files_of_containers_that_are_not_relocated() {
+        let runfile = "texmf-dist/scripts/luaotfload/luaotfload-tool.lua";
+        let files = extract_required_tar(
+            Cursor::new(tar_bytes(&[(runfile, b"script")])),
+            "luaotfload",
+            &[runfile.to_string()],
+        )
+        .unwrap();
+        assert_eq!(files, vec![(runfile.to_string(), b"script".to_vec())]);
+    }
+
+    #[test]
     fn archive_extraction_accepts_portable_directory_entries() {
         let tar = tar_bytes_with_directory(
             "fonts/enc/dvips/example/",
@@ -850,9 +823,6 @@ mod tests {
     #[test]
     fn local_registry_materialization_records_only_installed_runfiles() {
         let root = temporary_test_root("local-subset");
-        if root.exists() {
-            fs::remove_dir_all(&root).expect("remove stale test root");
-        }
         let installed = root.join("texmf-dist/tex/latex/example/example.sty");
         fs::create_dir_all(installed.parent().expect("installed file parent"))
             .expect("installed file directory");
@@ -903,7 +873,9 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            error.to_string().contains("Portable Path") || error.to_string().contains("archive")
+            error
+                .to_string()
+                .contains("is not a Portable Path: ../escape")
         );
     }
 
@@ -981,10 +953,7 @@ mod tests {
 
     #[test]
     fn concurrent_store_publication_accepts_identical_winner() {
-        let root = std::env::temp_dir().join(format!(
-            "pqty-store-publication-test-{}",
-            std::process::id()
-        ));
+        let root = temporary_test_root("store-publication");
         let content = Arc::new(b"shared immutable content".to_vec());
         let digest = hex::encode(Sha256::digest(content.as_slice()));
         let path = root.join(&digest[..2]).join(&digest);
@@ -1022,10 +991,7 @@ mod tests {
 
     #[test]
     fn concurrent_manifest_publication_rejects_conflicts_without_overwrite() {
-        let root = std::env::temp_dir().join(format!(
-            "pqty-manifest-publication-test-{}",
-            std::process::id()
-        ));
+        let root = temporary_test_root("manifest-publication");
         let first = StoredPackageManifest {
             schema: STORE_PACKAGE_SCHEMA.to_string(),
             files: vec![StoredFile {
