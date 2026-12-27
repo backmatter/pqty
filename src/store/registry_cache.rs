@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{
     LockFile, MAX_TLPDB_COMPRESSED_BYTES, MAX_TLPDB_EXPANDED_BYTES, PqtyError, RegistryKind,
-    TlpdbIndex, atomic_write, locate_tlpdb, progress,
+    TlpdbIndex, atomic_write, digest_bytes, json_document, locate_tlpdb, progress,
 };
 
 pub(super) fn default_cache_dir() -> PathBuf {
@@ -156,7 +156,20 @@ fn load_texlive_of_lock(
     } else {
         MetadataCachePolicy::Immutable
     };
-    let locked_registry = registries.first();
+    let tlpdb_url = |registry: &crate::Registry| {
+        format!(
+            "{}/tlpkg/texlive.tlpdb.xz",
+            registry.url.trim_end_matches('/')
+        )
+    };
+    let request_for = |url: String| RegistryRequest {
+        url,
+        snapshot: registries
+            .first()
+            .and_then(|registry| registry.snapshot.clone()),
+        cache_policy,
+        allow_insecure,
+    };
     if let Some(path) = path {
         let mut index = load_tlpdb_index(Some(path), None)?;
         if let [registry] = registries
@@ -165,62 +178,33 @@ fn load_texlive_of_lock(
             && !registry.url.starts_with("file://")
         {
             index.origin = Some(registry.url.clone());
-            let url = format!(
-                "{}/tlpkg/texlive.tlpdb.xz",
-                registry.url.trim_end_matches('/')
-            );
             index.snapshot_override.clone_from(&registry.snapshot);
-            return Ok((
-                index,
-                Some(RegistryRequest {
-                    url,
-                    snapshot: registry.snapshot.clone(),
-                    cache_policy,
-                    allow_insecure,
-                }),
-            ));
+            return Ok((index, Some(request_for(tlpdb_url(registry)))));
         }
         return Ok((index, None));
     }
-    if let Some(url) = url {
-        let request = RegistryRequest {
-            url,
-            snapshot: locked_registry.and_then(|registry| registry.snapshot.clone()),
-            cache_policy,
-            allow_insecure,
+    let url = if let Some(url) = url {
+        url
+    } else {
+        let [registry] = registries else {
+            return Err(PqtyError::Usage(
+                "automatic convergence currently requires exactly one registry in the lock; pass --tlpdb or --tlpdb-url"
+                    .to_string(),
+            ));
         };
-        request.validate()?;
-        let index = load_tlpdb_index(None, Some(&request))?;
-        return Ok((index, Some(request)));
-    }
-
-    let [registry] = registries else {
-        return Err(PqtyError::Usage(
-            "automatic convergence currently requires exactly one registry in the lock; pass --tlpdb or --tlpdb-url"
-                .to_string(),
-        ));
+        if let Some(root) = registry.url.strip_prefix("file://") {
+            let path = Path::new(root).join("tlpkg/texlive.tlpdb");
+            return Ok((load_tlpdb_index(Some(path), None)?, None));
+        }
+        if !registry.url.contains("://") {
+            return Err(PqtyError::Usage(format!(
+                "cannot reload registry location {}; pass --tlpdb or --tlpdb-url",
+                registry.url
+            )));
+        }
+        tlpdb_url(registry)
     };
-    if let Some(root) = registry.url.strip_prefix("file://") {
-        let path = Path::new(root).join("tlpkg/texlive.tlpdb");
-        let index = load_tlpdb_index(Some(path), None)?;
-        return Ok((index, None));
-    }
-    if !registry.url.contains("://") {
-        return Err(PqtyError::Usage(format!(
-            "cannot reload registry location {}; pass --tlpdb or --tlpdb-url",
-            registry.url
-        )));
-    }
-    let url = format!(
-        "{}/tlpkg/texlive.tlpdb.xz",
-        registry.url.trim_end_matches('/')
-    );
-    let request = RegistryRequest {
-        url,
-        snapshot: registry.snapshot.clone(),
-        cache_policy,
-        allow_insecure,
-    };
+    let request = request_for(url);
     request.validate()?;
     let index = load_tlpdb_index(None, Some(&request))?;
     Ok((index, Some(request)))
@@ -283,7 +267,7 @@ fn verify_cached_tlpdb(
     metadata_path: &Path,
 ) -> Result<CachedRegistryMetadata, PqtyError> {
     let bytes = read_file_bounded(cache_path, MAX_TLPDB_EXPANDED_BYTES)?;
-    let actual = format!("sha256:{}", hex::encode(Sha256::digest(&bytes)));
+    let actual = digest_bytes(&bytes);
     if let Some(metadata) = read_registry_cache_metadata(metadata_path)? {
         if metadata.url != url || metadata.metadata_digest != actual {
             return Err(PqtyError::Usage(format!(
@@ -302,9 +286,7 @@ fn verify_cached_tlpdb(
         etag: None,
         last_modified: None,
     };
-    let mut encoded = serde_json::to_vec_pretty(&metadata)?;
-    encoded.push(b'\n');
-    atomic_write(metadata_path, &encoded)?;
+    atomic_write(metadata_path, &json_document(&metadata)?)?;
     Ok(metadata)
 }
 
@@ -320,13 +302,11 @@ pub(super) fn publish_tlpdb_cache(
     let metadata = CachedRegistryMetadata {
         schema: REGISTRY_CACHE_SCHEMA.to_string(),
         url: url.to_string(),
-        metadata_digest: format!("sha256:{}", hex::encode(Sha256::digest(bytes))),
+        metadata_digest: digest_bytes(bytes),
         etag,
         last_modified,
     };
-    let mut encoded = serde_json::to_vec_pretty(&metadata)?;
-    encoded.push(b'\n');
-    atomic_write(metadata_path, &encoded)
+    atomic_write(metadata_path, &json_document(&metadata)?)
 }
 
 /// Download and cache a Registry Snapshot's tlpdb.
@@ -351,10 +331,7 @@ pub(crate) fn fetch_tlpdb(
             "offline mode requires cached Registry Snapshot metadata for {url}"
         )));
     }
-    fs::create_dir_all(cache_dir).map_err(|source| PqtyError::Io {
-        path: cache_dir.to_path_buf(),
-        source,
-    })?;
+    fs::create_dir_all(cache_dir).map_err(PqtyError::io(cache_dir))?;
 
     let cached_metadata = read_registry_cache_metadata(&metadata_path)?;
     let etag = cached
@@ -453,19 +430,17 @@ mod tests {
     use crate::store::MetadataCachePolicy;
 
     /// Answer each connection with the next canned response.
-    fn serve(responses: Vec<&'static [u8]>) -> (String, std::thread::JoinHandle<usize>) {
+    fn serve(responses: Vec<&'static [u8]>) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let task = std::thread::spawn(move || {
-            let count = responses.len();
             for response in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = [0_u8; 4096];
                 assert!(socket.read(&mut request).unwrap() > 0);
                 socket.write_all(response).unwrap();
             }
-            count
         });
         (format!("http://{address}/tlnet/tlpkg/texlive.tlpdb"), task)
     }
@@ -479,8 +454,24 @@ mod tests {
         ]);
         let cached =
             super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
-        assert_eq!(task.join().unwrap(), 2);
+        task.join().unwrap();
         assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn registry_metadata_that_did_not_change_is_read_from_the_cache() {
+        let root = crate::tests::temporary_test_root("registry-revalidate");
+        let (url, task) = serve(vec![
+            b"HTTP/1.1 200 OK\r\nETag: \"a\"\r\nContent-Length: 9\r\nConnection: close\r\n\r\nname cm\n\n",
+            b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n",
+        ]);
+        for _ in 0..2 {
+            let cached =
+                super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
+            assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
+        }
+        task.join().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -493,7 +484,7 @@ mod tests {
         let error = super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true)
             .unwrap_err()
             .to_string();
-        assert_eq!(task.join().unwrap(), 3);
+        task.join().unwrap();
         assert!(error.contains("after 3 attempt(s)"), "{error}");
         assert!(
             error.contains(&format!("fetch {url}: HTTP status 503")),
@@ -511,8 +502,8 @@ mod tests {
         let error = super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true)
             .unwrap_err()
             .to_string();
-        assert_eq!(task.join().unwrap(), 1);
-        assert!(error.contains("HTTP status 404"), "{error}");
+        task.join().unwrap();
+        assert_eq!(error, format!("fetch {url}: HTTP status 404"));
         let _ = std::fs::remove_dir_all(root);
     }
 
