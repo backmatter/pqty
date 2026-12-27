@@ -46,14 +46,17 @@ pub(super) fn resolve_graphics(
         if graphic.resolved_path.is_some() || !literal_name(name) {
             continue;
         }
-        let candidates = if Path::new(name).extension().is_some() {
+        let mut candidates = if Path::new(name).extension().is_some() {
             input_files(index, name)
         } else {
-            ["pdf", "png", "jpg", "jpeg", "mps"]
+            Vec::new()
+        };
+        if candidates.is_empty() {
+            candidates = ["pdf", "png", "jpg", "jpeg", "mps"]
                 .iter()
                 .flat_map(|extension| input_files(index, &format!("{name}.{extension}")))
-                .collect()
-        };
+                .collect();
+        }
         let providers = candidates
             .iter()
             .map(|(provider, _)| provider)
@@ -155,7 +158,7 @@ pub(super) fn resolve_inputs(
             continue;
         };
         let mut candidates = input_files(index, name);
-        if candidates.is_empty() && Path::new(name).extension().is_none() {
+        if candidates.is_empty() {
             candidates = input_files(index, &format!("{name}.tex"));
         }
         if candidates.is_empty() {

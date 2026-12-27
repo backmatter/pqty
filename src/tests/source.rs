@@ -59,6 +59,48 @@ fn scans_an_editor_snapshot_without_a_filesystem() {
 }
 
 #[test]
+fn a_dot_in_a_name_does_not_make_an_extension() {
+    let main = VirtualPath::new("main.tex").unwrap();
+    let mut source = MemorySourceTree::default();
+    source.insert(
+        main.clone(),
+        br"\usepackage{my.style}\input{\root/part1.2}\includegraphics{fig.v2}
+\input{guide1.2}\includegraphics{logo.v2}\input{exact.def}",
+    );
+    for path in [
+        "my.style.sty",
+        "part1.2.tex",
+        "fig.v2.pdf",
+        "exact.def",
+        "exact.def.tex",
+    ] {
+        source.insert(VirtualPath::new(path).unwrap(), b"");
+    }
+    let mut lock = scan_source(&source, main).unwrap();
+    assert_eq!(
+        lock.packages[0].resolved_path.as_deref(),
+        Some("my.style.sty")
+    );
+    assert_eq!(lock.inputs[0].resolved_path.as_deref(), Some("part1.2.tex"));
+    assert_eq!(
+        lock.graphics[0].resolved_path.as_deref(),
+        Some("fig.v2.pdf")
+    );
+    // The name as it is written still comes first.
+    assert_eq!(lock.inputs[2].resolved_path.as_deref(), Some("exact.def"));
+
+    // The registry supplies the two that the project does not have.
+    assert_eq!(lock.unresolved.len(), 2);
+    let index = TlpdbIndex::parse(
+        "name demo\ncategory Package\nrunfiles size=1\n RELOC/tex/latex/demo/guide1.2.tex\n RELOC/tex/latex/demo/logo.v2.pdf\n",
+        Path::new("tlpkg/texlive.tlpdb"),
+    );
+    resolve(&mut lock, &index);
+    assert!(lock.unresolved.is_empty(), "{:?}", lock.unresolved);
+    assert_eq!(lock.closure[0].runtime_requests.len(), 2);
+}
+
+#[test]
 fn nested_editor_entrypoint_can_include_within_project_root() {
     let mut source = MemorySourceTree::default();
     source.insert(
