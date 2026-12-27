@@ -122,29 +122,28 @@ pub(super) fn copy_object(
             "package store object is not a regular file".into(),
         ));
     }
-    let verified = if verify_before_copy {
-        let (actual, size) = copy_hashed(
+    if verify_before_copy {
+        let (actual, _) = copy_hashed(
             &mut file,
             &mut std::io::sink(),
             MAX_ARCHIVE_ENTRY_BYTES,
             &path,
         )?;
         if actual != digest {
-            return Err(PqtyError::Usage(
-                "corrupt content-addressed store object".into(),
-            ));
+            return Err(PqtyError::Usage(format!(
+                "corrupt content-addressed store object {}",
+                path.display()
+            )));
         }
         file.seek(SeekFrom::Start(0))
             .map_err(PqtyError::io(&path))?;
-        Some((actual, size))
-    } else {
-        None
-    };
+    }
     let (actual, size) = copy_hashed(&mut file, writer, MAX_ARCHIVE_ENTRY_BYTES, &path)?;
-    if actual != digest || verified.is_some_and(|expected| expected != (actual, size)) {
-        return Err(PqtyError::Usage(
-            "corrupt or changed content-addressed store object".into(),
-        ));
+    if actual != digest {
+        return Err(PqtyError::Usage(format!(
+            "corrupt or changed content-addressed store object {}",
+            path.display()
+        )));
     }
     Ok(size)
 }
