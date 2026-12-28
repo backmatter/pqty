@@ -14,6 +14,10 @@ use crate::{
 /// environment satisfies the complete trace. Callers materialize the updated
 /// lock and run their renderer again until this reports `stable`.
 ///
+/// Optional inputs without a provider are reported as unresolved, but the
+/// others are still added. If several providers own an optional input, one that
+/// is already locked wins, and otherwise the first by name.
+///
 /// # Errors
 ///
 /// Returns an error when the trace is stale, registry data cannot be resolved,
@@ -44,9 +48,16 @@ pub fn converge_trace(
     let (providers, unresolved) =
         resolve_missing_inputs(index, &initial.missing, &locked_providers);
 
-    if !unresolved.is_empty() {
+    if unresolved.iter().any(|item| !item.input.optional) {
         return Ok(unchanged_report(
             ConvergenceStatus::Unresolved,
+            initial,
+            unresolved,
+        ));
+    }
+    if providers.is_empty() {
+        return Ok(unchanged_report(
+            ConvergenceStatus::Stable,
             initial,
             unresolved,
         ));
@@ -61,10 +72,11 @@ pub fn converge_trace(
     // its observations against the candidate environment to prove that the
     // proposed additions actually satisfy it.
     let reconciled = environment.reconcile_trace_inputs(trace);
-    if !reconciled.missing.is_empty() {
+    if reconciled.missing.iter().any(|input| !input.optional) {
         let unresolved = reconciled
             .missing
             .into_iter()
+            .filter(|input| !input.optional)
             .map(|input| provider_did_not_satisfy(index, input))
             .collect();
         return Ok(unchanged_report(
@@ -87,7 +99,7 @@ pub fn converge_trace(
         environment_fingerprint: environment.fingerprint,
         added_providers,
         matched: reconciled.matched,
-        unresolved: Vec::new(),
+        unresolved,
         ignored: reconciled.ignored,
     };
     *lock = candidate_lock;
@@ -127,6 +139,10 @@ fn resolve_missing_inputs(
                 });
                 continue;
             }
+            providers if input.optional => providers
+                .iter()
+                .find(|provider| locked_providers.contains(**provider))
+                .unwrap_or(&providers[0]),
             providers => {
                 unresolved.push(UnresolvedTraceInput {
                     input: input.clone(),

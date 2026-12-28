@@ -273,6 +273,11 @@ them, and writes an exact lock.
 | `--tlpdb-sha256 <DIGEST>` | Require the SHA-256 digest of the decompressed registry metadata. The optional `sha256:` prefix is accepted. |
 | `--store <PATH>` | Override the content-addressed store directory. |
 | `-o`, `--output <PATH>` | Lock output path. The default is `pqty.lock`. |
+| `--provided <FILE>` | File with the names of all files that the engine brings itself, one per line. The lock leaves out what the project requests of them. |
+
+Some engines bring most packages and fonts with them. With `--provided`, the
+lock then has only the packages that the engine lacks, which can be none.
+`pqty converge` adds those that the engine asks for while it runs.
 
 `lock` can refresh source records in an unchanged exact lock without fetching
 its already verified package closure again.

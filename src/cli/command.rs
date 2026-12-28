@@ -536,8 +536,12 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
         tlpdb_sha256,
         store,
         output,
+        provided,
     } = args;
-    let scanned = context.scan(&root)?;
+    let mut scanned = context.scan(&root)?;
+    if let Some(provided) = provided {
+        crate::source::omit_provided(&mut scanned, &read_names(&provided)?);
+    }
     let index_source = context.index_source(tlpdb.clone(), tlpdb_url, remote)?;
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;
@@ -607,6 +611,13 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
     Ok(())
 }
 
+/// One name per line.
+fn read_names(path: &Path) -> Result<BTreeSet<String>, PqtyError> {
+    let text = std::fs::read_to_string(path).map_err(PqtyError::io(path))?;
+    let names = text.lines().map(str::trim).filter(|name| !name.is_empty());
+    Ok(names.map(str::to_string).collect())
+}
+
 fn publish_refreshed_lock(lock: &LockFile, output: &Path) -> Result<(), PqtyError> {
     if serde_json::to_vec(&lock)? == serde_json::to_vec(&read_lock(output)?)? {
         println!("current {}", output.display());
@@ -621,13 +632,16 @@ fn run_check_trace(lock: &Path, trace: &Path) -> Result<(), PqtyError> {
     let environment = ResolvedEnvironment::from_lock(&read_lock(lock)?)?;
     let report = environment.reconcile_trace(&read_trace(trace)?)?;
     publish_json(&report, None)?;
-    if report.missing.is_empty() {
-        Ok(())
-    } else {
-        Err(PqtyError::Usage(format!(
-            "runtime trace contains {} unlocked package input(s)",
-            report.missing.len()
-        )))
+    match report
+        .missing
+        .iter()
+        .filter(|input| !input.optional)
+        .count()
+    {
+        0 => Ok(()),
+        missing => Err(PqtyError::Usage(format!(
+            "runtime trace contains {missing} unlocked package input(s)"
+        ))),
     }
 }
 
