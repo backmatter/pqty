@@ -278,6 +278,29 @@ pub(crate) fn trace_provider_candidates<'a>(
     Some((candidate, request, providers))
 }
 
+/// The names of the files that a lock lacks, without directories. There is no
+/// such list for a font family, whose name is not the one of its files.
+pub(crate) fn names_to_lock(
+    lock: &LockFile,
+    trace: &InputTrace,
+) -> Result<Option<BTreeSet<String>>, PqtyError> {
+    let reconciled = ResolvedEnvironment::from_lock(lock)?.reconcile_trace(trace)?;
+    let mut names = BTreeSet::new();
+    for input in &reconciled.missing {
+        if input.resolved.is_none() && input.kind == Some(ResourceKind::FontFamily) {
+            return Ok(None);
+        }
+        for path in std::iter::once(&input.requested).chain(&input.resolved) {
+            let path = path.replace('\\', "/");
+            let name = path.rsplit('/').next().unwrap_or_default();
+            // The names of font files are also looked up like this.
+            names.insert(name.to_ascii_lowercase());
+            names.insert(name.to_string());
+        }
+    }
+    Ok(Some(names))
+}
+
 fn validate_convergence_registry(
     lock: &LockFile,
     index: &impl PackageRegistry,

@@ -193,10 +193,33 @@ fn converge(
 }
 
 #[test]
+fn a_registry_without_the_requested_files_answers_with_its_identity_alone() {
+    let (temporary, _, _) = convergence_fixture();
+    let path = temporary.path().join("tlpkg/texlive.tlpdb");
+    let database = crate::registry::Database::read(&path).unwrap();
+    let whole = TlpdbIndex::from_database(&database, None).unwrap();
+    let load = |names: &[&str]| {
+        let names = names.iter().map(ToString::to_string).collect();
+        TlpdbIndex::from_database(&database, Some(&names)).unwrap()
+    };
+    // A directory and a part of a name are no file of that name.
+    for names in [&[][..], &["hyperref.cfg", "alpha", "pha.sty"]] {
+        let index = load(names);
+        assert_eq!(index.registry(), whole.registry());
+        assert_eq!(index.provider_of_file("alpha.sty"), None);
+    }
+    let index = load(&["hyperref.cfg", "alpha.sty"]);
+    assert_eq!(index.registry(), whole.registry());
+    assert_eq!(index.provider_of_file("alpha.sty"), Some("alpha"));
+    assert_eq!(index.provider_of_file("beta.sty"), Some("beta"));
+}
+
+#[test]
 fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
     let (temporary, index, mut lock) = convergence_fixture();
     let root = temporary.path();
-    let (reloaded, registry_url) = load_convergence_index(&lock, None, None, false, false).unwrap();
+    let (reloaded, registry_url) =
+        load_convergence_index(&lock, None, None, None, false, false).unwrap();
     assert!(registry_url.is_none());
     assert_eq!(reloaded.registry(), index.registry());
     let previous = ResolvedEnvironment::from_lock(&lock).unwrap().fingerprint;

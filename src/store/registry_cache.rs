@@ -1,3 +1,4 @@
+use crate::registry::Database;
 use crate::store::archive::decompress_xz_bounded;
 use crate::store::container::{duration_millis, read_bounded_download};
 use crate::store::http::{
@@ -5,6 +6,7 @@ use crate::store::http::{
 };
 use crate::store::{MetadataCachePolicy, RegistryRequest};
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,40 +50,52 @@ pub(crate) fn default_store_dir() -> PathBuf {
 /// Resolve which tlpdb to use: an explicit path, a fetched URL, or the local
 /// TeX Live. The `PackageRegistry` abstraction means remote is just "download
 /// the file, then load it as before".
+///
+/// With `names`, a fetched database only has to answer for files of these names.
 pub(crate) fn load_tlpdb_index(
     path: Option<PathBuf>,
     request: Option<&RegistryRequest>,
+    names: Option<&BTreeSet<String>>,
 ) -> Result<TlpdbIndex, PqtyError> {
-    let (resolved, origin, snapshot) = match (path, request) {
-        (Some(path), _) => (path, None, None),
-        (None, Some(request)) => (
-            fetch_cached_tlpdb(request)?,
-            tlnet_base_from_tlpdb_url(&request.url),
-            request.snapshot.clone(),
-        ),
-        (None, None) => (
-            locate_tlpdb().ok_or_else(|| {
-                PqtyError::Usage(
-                    "could not locate texlive.tlpdb; pass --tlpdb <path> or --tlpdb-url <url>"
-                        .to_string(),
-                )
-            })?,
-            None,
-            None,
-        ),
+    let (Some(request), None) = (request, &path) else {
+        let installed = path.or_else(locate_tlpdb).ok_or_else(|| {
+            PqtyError::Usage(
+                "could not locate texlive.tlpdb; pass --tlpdb <path> or --tlpdb-url <url>"
+                    .to_string(),
+            )
+        })?;
+        return TlpdbIndex::load_installed(&installed);
     };
+    let database = fetch_cached_tlpdb(request)?;
+    let origin = tlnet_base_from_tlpdb_url(&request.url);
     let mut index = if origin.is_none() {
-        TlpdbIndex::load_installed(&resolved)?
+        TlpdbIndex::load_installed(&database.path)?
     } else {
-        TlpdbIndex::load(&resolved)?
+        TlpdbIndex::from_database(&database, names)?
     };
     index.origin = origin;
-    index.snapshot_override = snapshot;
+    index.snapshot_override.clone_from(&request.snapshot);
     Ok(index)
 }
 
-/// Path of the cached database for a request, fetching it when necessary.
-pub(crate) fn fetch_cached_tlpdb(request: &RegistryRequest) -> Result<PathBuf, PqtyError> {
+/// What a lock says of a database that nothing is requested from. Its digest
+/// names it exactly, so there is nothing to fetch for this.
+pub(crate) fn tlpdb_identity(
+    request: &RegistryRequest,
+    digest: &str,
+    release: &str,
+) -> Result<TlpdbIndex, PqtyError> {
+    let Some(origin) = tlnet_base_from_tlpdb_url(&request.url) else {
+        return load_tlpdb_index(None, Some(request), None);
+    };
+    let mut index = TlpdbIndex::of_identity(digest, release)?;
+    index.origin = Some(origin);
+    index.snapshot_override.clone_from(&request.snapshot);
+    Ok(index)
+}
+
+/// The cached database for a request, fetching it when necessary.
+pub(crate) fn fetch_cached_tlpdb(request: &RegistryRequest) -> Result<Database, PqtyError> {
     fetch_tlpdb(
         &request.url,
         &default_cache_dir().join("tlpdb"),
@@ -108,11 +122,12 @@ pub(crate) fn validate_tlpdb_digest(index: &TlpdbIndex, expected: &str) -> Resul
 /// Reload the exact registry declared by a lock. Explicit CLI locations are
 /// useful when the recorded local installation moved; absent overrides, the
 /// lock remains the source of truth rather than `pqty.toml` or a rolling
-/// default.
+/// default. For `names`, see [`load_tlpdb_index`].
 pub(crate) fn load_convergence_index(
     lock: &LockFile,
     path: Option<PathBuf>,
     url: Option<String>,
+    names: Option<&BTreeSet<String>>,
     offline: bool,
     allow_insecure: bool,
 ) -> Result<(TlpdbIndex, Option<RegistryRequest>), PqtyError> {
@@ -121,7 +136,7 @@ pub(crate) fn load_convergence_index(
         .split_last()
         .filter(|(registry, _)| registry.kind == RegistryKind::Pqty)
     else {
-        return load_texlive_of_lock(&lock.registries, path, url, offline, allow_insecure);
+        return load_texlive_of_lock(&lock.registries, path, url, names, offline, allow_insecure);
     };
     let (base, request) = if texlive.is_empty() {
         if path.is_some() || url.is_some() {
@@ -131,7 +146,8 @@ pub(crate) fn load_convergence_index(
         }
         (None, None)
     } else {
-        let (base, request) = load_texlive_of_lock(texlive, path, url, offline, allow_insecure)?;
+        let (base, request) =
+            load_texlive_of_lock(texlive, path, url, None, offline, allow_insecure)?;
         (Some(base), request)
     };
     // The lock identifies every document by digest, so no key is needed.
@@ -148,6 +164,7 @@ fn load_texlive_of_lock(
     registries: &[crate::Registry],
     path: Option<PathBuf>,
     url: Option<String>,
+    names: Option<&BTreeSet<String>>,
     offline: bool,
     allow_insecure: bool,
 ) -> Result<(TlpdbIndex, Option<RegistryRequest>), PqtyError> {
@@ -171,7 +188,7 @@ fn load_texlive_of_lock(
         allow_insecure,
     };
     if let Some(path) = path {
-        let mut index = load_tlpdb_index(Some(path), None)?;
+        let mut index = load_tlpdb_index(Some(path), None, None)?;
         if let [registry] = registries
             && registry.kind == RegistryKind::Tlnet
             && registry.url.contains("://")
@@ -194,7 +211,7 @@ fn load_texlive_of_lock(
         };
         if let Some(root) = registry.url.strip_prefix("file://") {
             let path = Path::new(root).join("tlpkg/texlive.tlpdb");
-            return Ok((load_tlpdb_index(Some(path), None)?, None));
+            return Ok((load_tlpdb_index(Some(path), None, None)?, None));
         }
         if !registry.url.contains("://") {
             return Err(PqtyError::Usage(format!(
@@ -206,7 +223,7 @@ fn load_texlive_of_lock(
     };
     let request = request_for(url);
     request.validate()?;
-    let index = load_tlpdb_index(None, Some(&request))?;
+    let index = load_tlpdb_index(None, Some(&request), names)?;
     Ok((index, Some(request)))
 }
 
@@ -265,7 +282,7 @@ fn verify_cached_tlpdb(
     url: &str,
     cache_path: &Path,
     metadata_path: &Path,
-) -> Result<CachedRegistryMetadata, PqtyError> {
+) -> Result<Database, PqtyError> {
     let bytes = read_file_bounded(cache_path, MAX_TLPDB_EXPANDED_BYTES)?;
     let actual = digest_bytes(&bytes);
     if let Some(metadata) = read_registry_cache_metadata(metadata_path)? {
@@ -276,18 +293,18 @@ fn verify_cached_tlpdb(
                 metadata.metadata_digest
             )));
         }
-        return Ok(metadata);
+        return Database::new(cache_path.to_path_buf(), bytes, actual);
     }
 
     let metadata = CachedRegistryMetadata {
         schema: REGISTRY_CACHE_SCHEMA.to_string(),
         url: url.to_string(),
-        metadata_digest: actual,
+        metadata_digest: actual.clone(),
         etag: None,
         last_modified: None,
     };
     atomic_write(metadata_path, &json_document(&metadata)?)?;
-    Ok(metadata)
+    Database::new(cache_path.to_path_buf(), bytes, actual)
 }
 
 pub(super) fn publish_tlpdb_cache(
@@ -318,13 +335,12 @@ pub(crate) fn fetch_tlpdb(
     cache_dir: &Path,
     policy: MetadataCachePolicy,
     allow_insecure: bool,
-) -> Result<PathBuf, PqtyError> {
+) -> Result<Database, PqtyError> {
     validate_remote_url(url, allow_insecure)?;
     let (cache_path, metadata_path) = registry_cache_paths(url, cache_dir);
     let cached = cache_path.is_file();
     if cached && policy != MetadataCachePolicy::Revalidate {
-        verify_cached_tlpdb(url, &cache_path, &metadata_path)?;
-        return Ok(cache_path);
+        return verify_cached_tlpdb(url, &cache_path, &metadata_path);
     }
     if policy == MetadataCachePolicy::Offline {
         return Err(PqtyError::Usage(format!(
@@ -355,8 +371,7 @@ pub(crate) fn fetch_tlpdb(
         );
     })? {
         HttpGetOutcome::NotModified => {
-            verify_cached_tlpdb(url, &cache_path, &metadata_path)?;
-            return Ok(cache_path);
+            return verify_cached_tlpdb(url, &cache_path, &metadata_path);
         }
         HttpGetOutcome::Response(response) => *response,
     };
@@ -414,7 +429,8 @@ pub(crate) fn fetch_tlpdb(
         etag,
         last_modified,
     )?;
-    Ok(cache_path)
+    let digest = digest_bytes(&bytes);
+    Database::new(cache_path, bytes, digest)
 }
 
 #[cfg(test)]
@@ -445,7 +461,7 @@ mod tests {
         let cached =
             super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
         task.join().unwrap();
-        assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
+        assert_eq!(std::fs::read(cached.path).unwrap(), b"name cm\n\n");
     }
 
     #[test]
@@ -459,7 +475,7 @@ mod tests {
         for _ in 0..2 {
             let cached =
                 super::fetch_tlpdb(&url, &root, MetadataCachePolicy::Revalidate, true).unwrap();
-            assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
+            assert_eq!(std::fs::read(cached.path).unwrap(), b"name cm\n\n");
         }
         task.join().unwrap();
     }
@@ -472,7 +488,7 @@ mod tests {
         std::fs::write(super::registry_cache_paths(&url, root).1, b"{").unwrap();
         let cached = super::fetch_tlpdb(&url, root, MetadataCachePolicy::Immutable, true).unwrap();
         task.join().unwrap();
-        assert_eq!(std::fs::read(cached).unwrap(), b"name cm\n\n");
+        assert_eq!(std::fs::read(cached.path).unwrap(), b"name cm\n\n");
     }
 
     #[test]

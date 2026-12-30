@@ -527,6 +527,68 @@ fn lock_local_fixture(root: &Path, tlpdb: &Path) -> Output {
     )
 }
 
+#[test]
+fn a_project_without_requests_is_locked_without_the_database_that_is_known() {
+    let (temporary, _) = create_fixture();
+    let root = temporary.path();
+    let provided = root.join("provided.txt");
+    fs::write(&provided, "article.cls\nfoo.sty\nbar.sty\nplain.bst\n").unwrap();
+    let digest = "a".repeat(64);
+    let lock = |more: &[&str]| {
+        let mut command = pqty(root);
+        // Nothing is cached, and nothing may be downloaded.
+        command
+            .args(["--offline", "lock", "main.tex"])
+            .args(["--tlpdb-url", "https://a.test/tlnet/tlpkg/texlive.tlpdb.xz"])
+            .args(["--tlpdb-sha256", &digest, "--output", "known.lock"])
+            .env("XDG_CACHE_HOME", root.join("empty"))
+            .args(more);
+        arg_path(&mut command, "--provided", &provided);
+        command.output().expect("run pqty")
+    };
+    assert!(!lock(&[]).status.success());
+    let made = lock(&["--tlpdb-release", "2026"]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let written = fs::read(root.join("known.lock")).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(written.get("closure"), None);
+    assert_eq!(
+        written["registries"][0],
+        serde_json::json!({
+            "id": "tlnet",
+            "kind": "tlnet",
+            "url": "https://a.test/tlnet",
+            "snapshot": "2026",
+            "metadata_digest": format!("sha256:{digest}"),
+        })
+    );
+    // Neither does a file of its own that it has from now on.
+    fs::write(root.join("own.sty"), "\\ProvidesPackage{own}\n").unwrap();
+    let main = fs::read_to_string(root.join("main.tex")).unwrap();
+    let main = main.replacen("\\usepackage", "\\usepackage{own}\n\\usepackage", 1);
+    assert!(main.contains("{own}"));
+    fs::write(root.join("main.tex"), main).unwrap();
+    let made = lock(&["--tlpdb-release", "2026"]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    assert!(
+        fs::read_to_string(root.join("known.lock"))
+            .unwrap()
+            .contains("own.sty")
+    );
+    // One that requests a file has to know who has it.
+    fs::remove_file(root.join("known.lock")).unwrap();
+    let asking = ["--tlpdb-release", "2026", "--require-file", "tex/foo.sty"];
+    assert!(!lock(&asking).status.success());
+}
+
 fn fixture_lock(root: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(root.join("pqty.lock")).unwrap()).unwrap()
 }

@@ -445,6 +445,10 @@ pub(super) struct LockArgs {
     /// Expected SHA-256 of the decompressed tlpdb metadata.
     #[arg(long)]
     pub(super) tlpdb_sha256: Option<String>,
+    /// TeX Live release that this metadata is of, such as `2026`. The lock of a
+    /// project that requests nothing from it is then made without the metadata.
+    #[arg(long, requires_all = ["tlpdb_url", "tlpdb_sha256"])]
+    pub(super) tlpdb_release: Option<String>,
     /// Content-addressable store directory. Defaults to the user cache dir.
     #[arg(long)]
     pub(super) store: Option<PathBuf>,

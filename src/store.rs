@@ -439,7 +439,7 @@ pub use install::{install_locked, materialize_from_store};
 pub(crate) use install::{install_locked_with_policy, tree_matches_lock};
 pub(crate) use registry_cache::{
     default_store_dir, fetch_cached_tlpdb, fetch_tlpdb, load_convergence_index, load_tlpdb_index,
-    tlnet_base_from_tlpdb_url, validate_tlpdb_digest,
+    tlnet_base_from_tlpdb_url, tlpdb_identity, validate_tlpdb_digest,
 };
 
 #[cfg(test)]
@@ -534,11 +534,15 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            fetch_tlpdb(url, root, MetadataCachePolicy::Immutable, false).unwrap(),
+            fetch_tlpdb(url, root, MetadataCachePolicy::Immutable, false)
+                .unwrap()
+                .path,
             cache_path
         );
         assert_eq!(
-            fetch_tlpdb(url, root, MetadataCachePolicy::Offline, false).unwrap(),
+            fetch_tlpdb(url, root, MetadataCachePolicy::Offline, false)
+                .unwrap()
+                .path,
             cache_path
         );
         let metadata = read_registry_cache_metadata(&metadata_path)
