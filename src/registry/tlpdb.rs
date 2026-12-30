@@ -414,6 +414,52 @@ fn parse_record_field(
     Ok(())
 }
 
+/// The text of a package database, which is only read and hashed once.
+#[derive(Debug)]
+pub(crate) struct Database {
+    pub(crate) path: PathBuf,
+    pub(crate) text: String,
+    pub(crate) digest: String,
+}
+
+impl Database {
+    /// `digest` is the one of `bytes`.
+    pub(crate) fn new(path: PathBuf, bytes: Vec<u8>, digest: String) -> Result<Self, PqtyError> {
+        let text = String::from_utf8(bytes).map_err(|_| {
+            PqtyError::Usage(format!(
+                "package registry metadata is not valid UTF-8: {}",
+                path.display()
+            ))
+        })?;
+        Ok(Self { path, text, digest })
+    }
+
+    pub(crate) fn read(path: &Path) -> Result<Self, PqtyError> {
+        let file = fs::File::open(path).map_err(PqtyError::io(path))?;
+        let bytes = read_bounded(file, MAX_TLPDB_EXPANDED_BYTES, &path.display().to_string())?;
+        let digest = digest_bytes(&bytes);
+        Self::new(path.to_path_buf(), bytes, digest)
+    }
+}
+
+/// Whether any package has a runtime file with one of these names.
+fn ships_any(text: &str, names: &BTreeSet<String>) -> bool {
+    let names: HashSet<&str> = names.iter().map(String::as_str).collect();
+    if names.is_empty() {
+        return false;
+    }
+    let mut in_runfiles = false;
+    text.lines().any(|line| {
+        if !line.starts_with(' ') {
+            in_runfiles = line.split(' ').next() == Some("runfiles");
+            return false;
+        }
+        let file = in_runfiles.then(|| line.split_whitespace().next());
+        let file = file.flatten().map(basename);
+        file.is_some_and(|file| names.contains(file))
+    })
+}
+
 fn normalize_provider_indexes(
     packages: &BTreeMap<String, IndexPackage>,
     by_file: &mut BTreeMap<String, Vec<String>>,
@@ -472,27 +518,74 @@ impl TlpdbIndex {
     ///
     /// Returns an error when the database cannot be read.
     pub fn load(path: &Path) -> Result<Self, PqtyError> {
-        Self::load_with_file_index(path, true)
+        Self::from_database(&Database::read(path)?, None)
+    }
+
+    /// With `names`, which are file names without directories, the index only
+    /// has to answer for these. A database that ships none of them has the same
+    /// answer as one without packages, so only its identity is read then.
+    pub(crate) fn from_database(
+        database: &Database,
+        names: Option<&BTreeSet<String>>,
+    ) -> Result<Self, PqtyError> {
+        if let Some(names) = names
+            && let Some(identity) = Self::identity(database)?
+            && !ships_any(&database.text, names)
+        {
+            return Ok(identity);
+        }
+        Self::index(database, &database.text, true)
+    }
+
+    /// The index without packages of a database that is not here, by its digest
+    /// and its TeX Live release.
+    pub(crate) fn of_identity(digest: &str, release: &str) -> Result<Self, PqtyError> {
+        let digest = digest.strip_prefix("sha256:").unwrap_or(digest);
+        let is_digest = digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        if !is_digest {
+            return Err(PqtyError::Usage(format!(
+                "`{digest}` is no SHA-256 of registry metadata"
+            )));
+        }
+        let database = Database {
+            path: PathBuf::new(),
+            text: String::new(),
+            digest: format!("sha256:{digest}"),
+        };
+        let record = format!("name 00texlive.config\ndepend release/{release}\n");
+        let mut index = Self::index(&database, &record, false)?;
+        index.packages.clear();
+        Ok(index)
+    }
+
+    /// The index without packages, if the database says what release it is.
+    fn identity(database: &Database) -> Result<Option<Self>, PqtyError> {
+        const RECORD: &str = "name 00texlive.config\n";
+        let text = &database.text;
+        let start = if text.starts_with(RECORD) {
+            Some(0)
+        } else {
+            text.find(&format!("\n\n{RECORD}")).map(|at| at + 2)
+        };
+        let Some(record) = start.map(|start| &text[start..]) else {
+            return Ok(None);
+        };
+        let record = record.split("\n\n").next().unwrap_or(record);
+        let mut index = Self::index(database, record, false)?;
+        index.packages.clear();
+        Ok(index.release.is_some().then_some(index))
     }
 
     pub(crate) fn load_installed(path: &Path) -> Result<Self, PqtyError> {
         // The installed subset replaces the ownership indexes. Avoid building
         // and discarding indexes for the entire upstream distribution first.
-        let mut index = Self::load_with_file_index(path, false)?;
+        let database = Database::read(path)?;
+        let mut index = Self::index(&database, &database.text, false)?;
         index.retain_installed_runfiles();
         Ok(index)
-    }
-
-    fn load_with_file_index(path: &Path, index_files: bool) -> Result<Self, PqtyError> {
-        let file = fs::File::open(path).map_err(PqtyError::io(path))?;
-        let bytes = read_bounded(file, MAX_TLPDB_EXPANDED_BYTES, &path.display().to_string())?;
-        let text = String::from_utf8(bytes).map_err(|_| {
-            PqtyError::Usage(format!(
-                "package registry metadata is not valid UTF-8: {}",
-                path.display()
-            ))
-        })?;
-        Self::parse_with_file_index(&text, path, index_files)
     }
 
     /// Fetch and cache a tlnet package database, preserving its remote origin
@@ -503,8 +596,8 @@ impl TlpdbIndex {
     /// Returns an error for an unsupported URL, a failed or oversized
     /// response, decompression failure, or a cache write failure.
     pub fn load_url(url: &str, cache_dir: &Path) -> Result<Self, PqtyError> {
-        let path = fetch_tlpdb(url, cache_dir, MetadataCachePolicy::Revalidate, false)?;
-        let mut index = Self::load(&path)?;
+        let database = fetch_tlpdb(url, cache_dir, MetadataCachePolicy::Revalidate, false)?;
+        let mut index = Self::from_database(&database, None)?;
         index.origin = tlnet_base_from_tlpdb_url(url);
         if index.origin.is_none() {
             return Err(PqtyError::Usage(format!(
@@ -521,22 +614,24 @@ impl TlpdbIndex {
 
     #[cfg(test)]
     pub(crate) fn try_parse(text: &str, source: &Path) -> Result<Self, PqtyError> {
-        Self::parse_with_file_index(text, source, true)
+        let database = Database {
+            path: source.to_path_buf(),
+            text: text.to_string(),
+            digest: digest_bytes(text.as_bytes()),
+        };
+        Self::from_database(&database, None)
     }
 
-    fn parse_with_file_index(
-        text: &str,
-        source: &Path,
-        index_files: bool,
-    ) -> Result<Self, PqtyError> {
-        let metadata_digest = digest_bytes(text.as_bytes());
+    /// Index the records in `text`, which is all of the database or a part.
+    fn index(database: &Database, text: &str, index_files: bool) -> Result<Self, PqtyError> {
         let mut contents = parse_tlpdb_contents(text, index_files)?;
         normalize_provider_indexes(
             &contents.packages,
             &mut contents.by_file,
             &mut contents.by_path,
         );
-        let texmf_root = source
+        let texmf_root = database
+            .path
             .parent()
             .and_then(Path::parent)
             .map(Path::to_path_buf);
@@ -547,7 +642,7 @@ impl TlpdbIndex {
             texmf_root,
             release: contents.release,
             snapshot_override: None,
-            metadata_digest,
+            metadata_digest: database.digest.clone(),
             origin: None,
             pinned: None,
         })

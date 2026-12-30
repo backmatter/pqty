@@ -5,7 +5,7 @@ use crate::cli::args::RemoteSelector;
 use crate::registry::PublicKey;
 use crate::{
     LockFile, PackageRequest, PqtyError, RegistryClient, RegistryKind, RegistryLocation,
-    RegistryRequest, TlpdbIndex, load_tlpdb_index,
+    RegistryRequest, TlpdbIndex, load_tlpdb_index, tlpdb_identity,
 };
 
 /// Where providers come from: a TeX Live database, a pqty registry, or a
@@ -24,7 +24,15 @@ pub(super) struct TexliveSource {
 
 impl TexliveSource {
     pub(super) fn load(&self) -> Result<TlpdbIndex, PqtyError> {
-        load_tlpdb_index(self.tlpdb.clone(), self.request.as_ref())
+        load_tlpdb_index(self.tlpdb.clone(), self.request.as_ref(), None)
+    }
+
+    /// The database without any of its packages, by what the caller knows of it.
+    pub(super) fn identity(&self, digest: &str, release: &str) -> Result<TlpdbIndex, PqtyError> {
+        match &self.request {
+            Some(request) => tlpdb_identity(request, digest, release),
+            None => self.load(),
+        }
     }
 }
 

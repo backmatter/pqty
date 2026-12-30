@@ -165,7 +165,7 @@ pub(crate) use store::{
     MetadataCachePolicy, RegistryClient, RegistryLocation, RegistryRequest, add_trace_providers,
     byte_source, default_store_dir, fetch_cached_tlpdb, fetch_tlpdb, install_locked_with_policy,
     load_convergence_index, load_tlpdb_index, normalize_runfile, read_bounded,
-    tlnet_base_from_tlpdb_url, tree_matches_lock, validate_tlpdb_digest,
+    tlnet_base_from_tlpdb_url, tlpdb_identity, tree_matches_lock, validate_tlpdb_digest,
 };
 
 mod convergence;

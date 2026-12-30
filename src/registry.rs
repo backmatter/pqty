@@ -21,6 +21,7 @@ pub use snapshot::{
     REGISTRY_SNAPSHOT_SCHEMA, RegistryRoot, RegistrySnapshot, Release, ReleaseOrigin,
     SnapshotReference,
 };
+pub(crate) use tlpdb::Database;
 pub use tlpdb::TlpdbIndex;
 pub use trust::REGISTRY_SIGNED_SCHEMA;
 

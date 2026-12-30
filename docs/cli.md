@@ -271,6 +271,7 @@ them, and writes an exact lock.
 | `--require-provider <NAME>` | Add a TeX Live provider requirement. May be repeated. |
 | `--require-language <NAME>` | Add complete explicit `AddHyphen` language inputs. May be repeated. |
 | `--tlpdb-sha256 <DIGEST>` | Require the SHA-256 digest of the decompressed registry metadata. The optional `sha256:` prefix is accepted. |
+| `--tlpdb-release <RELEASE>` | TeX Live release of that metadata, such as `2026`. Needs `--tlpdb-url` and `--tlpdb-sha256`. The lock of a project that requests nothing from the registry is then made without downloading it. |
 | `--store <PATH>` | Override the content-addressed store directory. |
 | `-o`, `--output <PATH>` | Lock output path. The default is `pqty.lock`. |
 | `--provided <FILE>` | File with the names of all files that the engine brings itself, one per line. The lock leaves out what the project requests of them. |

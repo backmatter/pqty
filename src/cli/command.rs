@@ -431,6 +431,7 @@ fn run_font_maps(context: &ExecutionContext, args: FontMapsArgs) -> Result<(), P
         &lock,
         args.tlpdb,
         args.tlpdb_url,
+        None,
         context.offline,
         context.allow_insecure,
     )?;
@@ -443,6 +444,7 @@ fn run_languages(context: &ExecutionContext, args: LanguagesArgs) -> Result<(), 
             &read_lock(&lock)?,
             args.tlpdb,
             args.tlpdb_url,
+            None,
             context.offline,
             context.allow_insecure,
         )?
@@ -534,6 +536,7 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
         mut required_providers,
         required_languages,
         tlpdb_sha256,
+        tlpdb_release,
         store,
         output,
         provided,
@@ -578,7 +581,19 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
             return publish_refreshed_lock(&lock, &output);
         }
     }
-    let index = index_source.load()?;
+    // Without a request, the paper only takes the identity of the registry.
+    let index = match (&index_source, &tlpdb_sha256, &tlpdb_release) {
+        (IndexSource::Texlive(texlive), Some(digest), Some(release))
+            if required_languages.is_empty()
+                && consumer_requirements.is_empty()
+                && !has_requests(&scanned)
+                // A build has found out that it needs these.
+                && read_lock(&output).map_or(true, |lock| lock.closure.is_empty()) =>
+        {
+            texlive.identity(digest, release)?
+        }
+        _ => index_source.load()?,
+    };
     if let Some(expected) = tlpdb_sha256.as_deref() {
         validate_tlpdb_digest(&index, expected)?;
     }
@@ -609,6 +624,21 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
     write_lock(&output, &lock)?;
     println!("wrote {}", output.display());
     Ok(())
+}
+
+/// Whether a scanned paper names anything that is not in its project.
+fn has_requests(scanned: &LockFile) -> bool {
+    let local = |path: &Option<String>| path.is_some();
+    let classes = scanned.document_class.iter().chain(&scanned.loaded_classes);
+    !(scanned.unresolved.is_empty()
+        && classes.into_iter().all(|one| local(&one.resolved_path))
+        && scanned.packages.iter().all(|one| local(&one.resolved_path))
+        && scanned.inputs.iter().all(|one| local(&one.resolved_path))
+        && scanned
+            .bibliographies
+            .iter()
+            .all(|one| local(&one.resolved_path))
+        && scanned.graphics.iter().all(|one| local(&one.resolved_path)))
 }
 
 /// One name per line.
@@ -655,10 +685,12 @@ fn run_converge(context: &ExecutionContext, args: ConvergeArgs) -> Result<(), Pq
         }
         return Ok(());
     }
+    let names = crate::convergence::names_to_lock(&locked, &trace)?;
     let (index, registry) = load_convergence_index(
         &locked,
         args.tlpdb,
         args.tlpdb_url,
+        names.as_ref(),
         context.offline,
         context.allow_insecure,
     )?;
@@ -710,6 +742,7 @@ fn run_require(context: &ExecutionContext, args: RequireArgs) -> Result<(), Pqty
         &locked,
         tlpdb,
         tlpdb_url,
+        None,
         context.offline,
         context.allow_insecure,
     )?;

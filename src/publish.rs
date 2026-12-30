@@ -391,17 +391,16 @@ pub(crate) fn build_from_archive(
 ) -> Result<BuildReport, PqtyError> {
     let texlive = read_source(source)?.texlive;
     let request = crate::RegistryRequest::dated_texlive(&texlive.snapshot, offline);
-    let path = crate::fetch_cached_tlpdb(&request)?;
-    let index = TlpdbIndex::load(&path)?;
+    let database = crate::fetch_cached_tlpdb(&request)?;
+    let index = TlpdbIndex::from_database(&database, None)?;
     crate::validate_tlpdb_digest(&index, &texlive.sha256)?;
-    let text = fs::read_to_string(&path).map_err(PqtyError::io(&path))?;
     build(
         source,
         output,
         snapshot,
         &TexliveImport {
             index: &index,
-            text: &text,
+            text: &database.text,
             base_url: request.url.trim_end_matches("/tlpkg/texlive.tlpdb.xz"),
         },
         &ArtifactCache::new(offline),
