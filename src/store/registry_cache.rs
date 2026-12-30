@@ -307,6 +307,7 @@ fn verify_cached_tlpdb(
     Database::new(cache_path.to_path_buf(), bytes, actual)
 }
 
+/// Keep a downloaded tlpdb for later commands, and return its digest.
 pub(super) fn publish_tlpdb_cache(
     url: &str,
     cache_path: &Path,
@@ -314,7 +315,7 @@ pub(super) fn publish_tlpdb_cache(
     bytes: &[u8],
     etag: Option<String>,
     last_modified: Option<String>,
-) -> Result<(), PqtyError> {
+) -> Result<String, PqtyError> {
     atomic_write(cache_path, bytes)?;
     let metadata = CachedRegistryMetadata {
         schema: REGISTRY_CACHE_SCHEMA.to_string(),
@@ -323,7 +324,8 @@ pub(super) fn publish_tlpdb_cache(
         etag,
         last_modified,
     };
-    atomic_write(metadata_path, &json_document(&metadata)?)
+    atomic_write(metadata_path, &json_document(&metadata)?)?;
+    Ok(metadata.metadata_digest)
 }
 
 /// Download and cache a Registry Snapshot's tlpdb.
@@ -421,7 +423,7 @@ pub(crate) fn fetch_tlpdb(
         compressed
     };
 
-    publish_tlpdb_cache(
+    let digest = publish_tlpdb_cache(
         url,
         &cache_path,
         &metadata_path,
@@ -429,7 +431,6 @@ pub(crate) fn fetch_tlpdb(
         etag,
         last_modified,
     )?;
-    let digest = digest_bytes(&bytes);
     Database::new(cache_path, bytes, digest)
 }
 
