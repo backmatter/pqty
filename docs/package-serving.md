@@ -34,35 +34,8 @@ on preparation. Corrupt content fails verification rather than being served.
 
 ## Complete publication before serving
 
-Hosts that own enough storage can publish the complete selected runtime snapshot
-before accepting requests. `mirror_packages` and `pqty mirror` load the registry
-once and prepare providers serially, reusing the native HTTP connection pool and
-verified content store. There are no project scans or per-file subprocesses.
-
-```sh
-pqty --no-config mirror --remote YYYY-MM-DD --tlpdb-sha256 sha256:HEX \
-  --store /cache/store --output /cache/mirror
-```
-
-The output contains `public/<full-sha256>` objects and
-`providers/<metadata-sha256>/<provider>.json` manifests. Only after every provider
-and public object has been verified does pqty atomically publish
-`catalogs/<metadata-sha256>.json` in the existing `pqty.registry/v1` format.
-The catalog retains ambiguous ownership rather than selecting a provider.
-An interrupted first run leaves no completion catalog. A resumed run reuses
-verified public objects and cached providers; damaged public bytes are replaced
-atomically from verified store objects. Old snapshot manifests are retained.
-Public output and metadata must be outside the private store.
-
-The host deploys only completed catalogs and mounts publication data read-only.
-Its request handler needs no package downloader, store, extractor or pqty process.
-Missing publication data is an operational error, rather than a trigger for
-request-time package preparation. Storage capacity and snapshot update timing
-remain host policy. Documentation, source archives and platform executables that
-are outside pqty's runtime package index are not part of this publication.
-Reserved `00texlive.*` distribution metadata may describe generated or
-source-image files without package containers; it does not claim runtime
-package ownership.
+A host that serves a whole snapshot publishes a [package set](package-set.md)
+instead. It needs no package downloader, store or pqty process.
 
 ## HTTP publication owned by the host
 

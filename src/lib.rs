@@ -156,10 +156,10 @@ mod store;
 use store::BoundedWriter;
 pub use store::{
     BUNDLE_SCHEMA, FILE_MANIFEST_SCHEMA, FileManifest, ManifestFile, MaterializeReport,
-    PACKAGE_SCHEMA, PackageByteSource, PackageFile, PackageManifest, copy_package_file,
-    copy_verified_file, export_bundle, export_file, export_file_manifest, export_package_file,
-    hydrate_lock, import_bundle, install_locked, materialize_from_store, mirror_packages,
-    prepare_package, provider_for_file,
+    PACKAGE_SCHEMA, PackageByteSource, PackageFile, PackageManifest, PackageSet, SET_SCHEMA,
+    SetSource, copy_package_file, copy_verified_file, export_bundle, export_file,
+    export_file_manifest, export_package_file, hydrate_lock, import_bundle, install_locked,
+    materialize_from_store, pack_set, prepare_package, provider_for_file,
 };
 pub(crate) use store::{
     MetadataCachePolicy, RegistryClient, RegistryLocation, RegistryRequest, add_trace_providers,

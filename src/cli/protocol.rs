@@ -26,7 +26,7 @@ pub(crate) struct Capabilities {
     pub(crate) language_requirements: bool,
     pub(crate) file_export: bool,
     pub(crate) package_schema: &'static str,
-    pub(crate) package_mirror: bool,
+    pub(crate) package_set: bool,
     /// `install --reuse-matching-tree` is available.
     pub(crate) install_reuse_matching_tree: bool,
     /// `lock --provided` and optional trace inputs are available.
@@ -57,7 +57,7 @@ impl Capabilities {
             language_requirements: true,
             file_export: true,
             package_schema: crate::PACKAGE_SCHEMA,
-            package_mirror: true,
+            package_set: true,
         }
     }
 }

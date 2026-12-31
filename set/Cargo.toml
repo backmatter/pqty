@@ -1,0 +1,18 @@
+[package]
+name = "pqty-set"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "Find the files of a pqty package set by their names"
+readme = "README.md"
+documentation = "https://docs.rs/pqty-set"
+keywords = ["latex", "tex", "packages", "pqty"]
+categories = ["parser-implementations", "no-std"]
+publish = ["crates-io"]
+include = ["src/**", "/README.md", "/LICENSE"]
+
+[lints]
+workspace = true

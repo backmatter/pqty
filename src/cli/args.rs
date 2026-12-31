@@ -172,8 +172,8 @@ pub(super) enum Command {
     },
     /// Prepare one provider for lazy clients, without reading project sources.
     Package(PackageArgs),
-    /// Publish all runtime packages before serving requests (no project required).
-    Mirror(MirrorArgs),
+    /// Pack all packages and fonts of a TeX Live date into one package set.
+    Set(SetArgs),
     /// Atomically export one prepared package file for immutable hosting.
     PackageFile(PackageFileArgs),
     /// Export verified package file hashes and sizes, without installing a tree.
@@ -290,7 +290,7 @@ pub(super) struct PackageArgs {
 }
 
 #[derive(Debug, Args)]
-pub(super) struct MirrorArgs {
+pub(super) struct SetArgs {
     #[arg(long, conflicts_with = "tlpdb_url")]
     pub(super) tlpdb: Option<PathBuf>,
     #[arg(long, conflicts_with = "tlpdb")]
@@ -301,7 +301,7 @@ pub(super) struct MirrorArgs {
     pub(super) tlpdb_sha256: Option<String>,
     #[arg(long)]
     pub(super) store: Option<PathBuf>,
-    /// Root for public objects, provider manifests and completion catalogs.
+    /// Directory for the index, the parts and `set.json`.
     #[arg(short, long)]
     pub(super) output: PathBuf,
 }

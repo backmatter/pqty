@@ -8,13 +8,14 @@ use crate::store::http::{
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::{
-    DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PqtyError, lowercase_hex, progress,
-    publish_verifiable_file, temporary_file, validate_provider_identifier,
+    DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PackageByteSource, PqtyError, lowercase_hex,
+    progress, publish_verifiable_file, temporary_file, validate_provider_identifier,
 };
 
 pub(super) struct ContainerRequest<'a> {
@@ -27,6 +28,9 @@ pub(super) struct ContainerRequest<'a> {
     pub(super) allow_insecure: bool,
     pub(super) runfiles: &'a [String],
 }
+
+/// How many containers come at the same time. One host serves them all.
+const DOWNLOADS: usize = 6;
 
 pub(super) fn fetch_container_runfiles(
     request: &ContainerRequest<'_>,
@@ -121,6 +125,60 @@ pub(super) fn open_cached_container(
     }
     fetch()?;
     open()
+}
+
+/// Download the containers that are not in the cache, several at a time. A
+/// checksum fixes each of them, and who opens it later checks it again.
+pub(super) fn prefetch_containers(
+    source: &PackageByteSource,
+    wanted: &[(&str, &str, u64)],
+) -> Result<(), PqtyError> {
+    let PackageByteSource::Remote {
+        base_url,
+        cache_dir,
+        offline: false,
+        allow_insecure,
+    } = source.of_provider(false)
+    else {
+        return Ok(());
+    };
+    fs::create_dir_all(cache_dir).map_err(PqtyError::io(cache_dir))?;
+    let next = AtomicUsize::new(0);
+    let output = progress::output();
+    let work = || {
+        progress::configure(output);
+        while let Some((provider, checksum, size)) =
+            wanted.get(next.fetch_add(1, Ordering::Relaxed))
+        {
+            let path = container_cache_path(cache_dir, provider, checksum);
+            if path.is_file() {
+                continue;
+            }
+            let urls = container_urls(base_url, provider);
+            let done = fetch_container_from_candidates(
+                &urls,
+                provider,
+                checksum,
+                *size,
+                *allow_insecure,
+                &path,
+            );
+            if done.is_err() {
+                // Nobody has to start another one.
+                next.store(wanted.len(), Ordering::Relaxed);
+                return done;
+            }
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..DOWNLOADS).map(|_| scope.spawn(work)).collect();
+        let done = workers.into_iter().map(|worker| {
+            let done = worker.join();
+            done.unwrap_or_else(|_| Err(PqtyError::usage("a download ended without a result")))
+        });
+        done.collect::<Vec<_>>().into_iter().collect()
+    })
 }
 
 fn fetch_container_from_candidates(
@@ -459,6 +517,41 @@ mod tests {
             assert_eq!(fs::read(&output).unwrap(), b"previous verified cache");
             assert_eq!(fs::read_dir(root).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn several_containers_are_prefetched_and_one_failure_ends_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let bytes = b"verified synthetic container bytes";
+        let checksum = hex::encode(Sha512::digest(bytes));
+        let size = bytes.len() as u64;
+        let response = http_response("200 OK", bytes);
+        let (url, task) = serve(3, move |_| response.clone());
+        let source = PackageByteSource::Remote {
+            base_url: url,
+            cache_dir: temporary.path().to_owned(),
+            offline: false,
+            allow_insecure: true,
+        };
+        let wanted = ["one", "two", "three"].map(|name| (name, checksum.as_str(), size));
+        // The second time, all of them are there.
+        prefetch_containers(&source, &wanted).unwrap();
+        task.join().unwrap();
+        prefetch_containers(&source, &wanted).unwrap();
+        for (name, ..) in wanted {
+            let path = container_cache_path(temporary.path(), name, &checksum);
+            assert_eq!(fs::read(path).unwrap(), bytes);
+        }
+        let response = http_response("404 Not Found", b"");
+        let (url, task) = serve(1, move |_| response.clone());
+        let source = PackageByteSource::Remote {
+            base_url: url,
+            cache_dir: temporary.path().to_owned(),
+            offline: false,
+            allow_insecure: true,
+        };
+        assert!(prefetch_containers(&source, &[("four", &checksum, size)]).is_err());
+        task.join().unwrap();
     }
 
     #[test]

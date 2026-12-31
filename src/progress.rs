@@ -27,6 +27,11 @@ pub(crate) fn configure(output: ProgressOutput) {
     OUTPUT.set(output);
 }
 
+/// How this thread reports, for the threads that it starts.
+pub(crate) fn output() -> ProgressOutput {
+    OUTPUT.get()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum DownloadCategory {

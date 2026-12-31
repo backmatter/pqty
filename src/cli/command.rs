@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cli::args::{
-    Cli, Command, ConvergeArgs, FontMapsArgs, InstallArgs, LanguagesArgs, LockArgs, MirrorArgs,
-    PackageArgs, PackageFileArgs, RegistryAction, RegistryArgs, RemoteSelector, RequireArgs,
-    ResolveArgs, TreeArgs, WhyArgs,
+    Cli, Command, ConvergeArgs, FontMapsArgs, InstallArgs, LanguagesArgs, LockArgs, PackageArgs,
+    PackageFileArgs, RegistryAction, RegistryArgs, RemoteSelector, RequireArgs, ResolveArgs,
+    SetArgs, TreeArgs, WhyArgs,
 };
 use crate::cli::config::Config;
 use crate::cli::index::{IndexSource, RegistrySelection, TexliveSource, merge_requests};
@@ -13,8 +13,8 @@ use crate::cli::protocol::Capabilities;
 use crate::registry::{PublicKey, SigningKey};
 use crate::{
     BibliographyKind, ConsumerRequirements, ConvergenceStatus, InputKind, LockFile, LockStage,
-    PackageRequest, PqtyError, RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex,
-    byte_source, converge_trace, fail_on_unresolved_packages, hydrate_lock,
+    PackageRequest, PqtyError, RegistryLocation, RegistryRequest, ResolvedEnvironment, SetSource,
+    TlpdbIndex, byte_source, converge_trace, fail_on_unresolved_packages, hydrate_lock,
     install_locked_with_policy, load_convergence_index, normalized_consumer_requirements,
     print_explanation, print_tree, print_why, progress, read_lock, read_trace, require_runtime,
     resolve, scan_cli_project, stable_convergence_report, tlnet_base_from_tlpdb_url,
@@ -78,7 +78,7 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         }
         Command::Capabilities { schema: _ } => publish_json(&Capabilities::current(), None),
         Command::Package(args) => run_package(&context, args),
-        Command::Mirror(args) => run_mirror(&context, args),
+        Command::Set(args) => run_set(&context, args),
         Command::PackageFile(args) => run_package_file(&context, args),
         Command::Files {
             lock,
@@ -382,18 +382,36 @@ fn run_package(context: &ExecutionContext, args: PackageArgs) -> Result<(), Pqty
     publish_json(&package, args.output.as_deref())
 }
 
-fn run_mirror(context: &ExecutionContext, args: MirrorArgs) -> Result<(), PqtyError> {
+fn run_set(context: &ExecutionContext, args: SetArgs) -> Result<(), PqtyError> {
     let texlive = context.texlive_source(args.tlpdb, args.tlpdb_url, args.remote)?;
     let index = texlive.load()?;
     if let Some(expected) = args.tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
-    crate::mirror_packages(
-        &index,
-        &byte_source(texlive.request.as_ref(), &index)?,
+    let source = |index: TlpdbIndex, only| -> Result<SetSource, PqtyError> {
+        let bytes = byte_source(texlive.request.as_ref(), &index)?;
+        Ok(SetSource { index, bytes, only })
+    };
+    // A set can be made again, so a registry only takes part with its date.
+    let more = if context.snapshot.is_some() {
+        let selection = context.registry_selection()?;
+        let client = selection.client()?;
+        client.beside(&index, selection.snapshot.as_deref())?
+    } else {
+        Vec::new()
+    };
+    let mut sources = vec![source(index, None)?];
+    for (index, only) in more {
+        sources.push(source(index, only)?);
+    }
+    let set = crate::pack_set(
+        &sources,
         &context.config.store_dir(args.store),
         &args.output,
-    )
+    )?;
+    println!("{} files in {} parts", set.files, set.parts);
+    println!("{}", set.index);
+    Ok(())
 }
 
 fn run_package_file(context: &ExecutionContext, args: PackageFileArgs) -> Result<(), PqtyError> {

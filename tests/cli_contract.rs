@@ -929,7 +929,7 @@ fn standalone_package_commands_need_no_project_and_export_only_one_file() {
 }
 
 #[test]
-fn a_local_database_can_be_queried_and_mirrored() {
+fn a_local_database_can_be_queried_and_packed() {
     let (temporary, tlpdb) = create_fixture();
     let root = temporary.path();
     let mut query = pqty(root);
@@ -942,25 +942,31 @@ fn a_local_database_can_be_queried_and_mirrored() {
         serde_json::from_slice(&run_ok(query.arg("--runtime-files")).stdout).unwrap();
     assert_eq!(owners["file_owners"]["foo.sty"], serde_json::json!(["foo"]));
 
-    let mut mirror = pqty(root);
-    mirror.args(["mirror", "--store", "store", "--output", "mirror"]);
-    arg_path(&mut mirror, "--tlpdb", &tlpdb);
-    run_ok(&mut mirror);
-    let digest = owners["metadata_digest"].as_str().unwrap();
-    let catalog = root.join(format!(
-        "mirror/catalogs/{}.json",
-        digest.strip_prefix("sha256:").unwrap()
-    ));
+    let mut set = pqty(root);
+    set.args(["set", "--store", "store", "--output", "set"]);
+    arg_path(&mut set, "--tlpdb", &tlpdb);
+    run_ok(&mut set);
+    let set = fs::read(root.join("set/set.json")).unwrap();
+    validate_json_schema(include_str!("../schemas/pqty.set.schema.json"), &set);
+    let set: serde_json::Value = serde_json::from_slice(&set).unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&fs::read(catalog).unwrap()).unwrap(),
-        owners
+        set["registries"][0]["metadata_digest"],
+        owners["metadata_digest"]
     );
-    let mut objects = fs::read_dir(root.join("mirror/public"))
-        .unwrap()
-        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
-        .collect::<Vec<_>>();
-    objects.sort();
-    assert_eq!(objects, [b"% baz", b"% foo"]);
+    let file = |digest: &str| fs::read(root.join("set/files").join(digest)).unwrap();
+    let index = file(
+        set["index"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("sha256:")
+            .unwrap(),
+    );
+    let index = pqty_set::Index::new(&index).unwrap();
+    let foo = index.find(b"foo.sty", &["tex/"]).unwrap();
+    assert_eq!(index.package(foo).name, "foo");
+    let place = index.place(foo);
+    let part = file(&hex::encode(index.part(place.part).unwrap().sha256));
+    assert_eq!(part[place.start..][..place.size], *b"% foo");
 }
 
 #[test]
@@ -976,7 +982,7 @@ fn a_local_database_replaces_the_registry_of_the_configuration() {
         for arguments in [
             &["lock", "main.tex", "--store", "store"][..],
             &["package", "--provider", "foo", "--store", "store"],
-            &["mirror", "--store", "store", "--output", "mirror"],
+            &["set", "--store", "store", "--output", "set"],
             &["registry"],
         ] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_pqty"));

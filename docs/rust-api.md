@@ -168,7 +168,6 @@ See the
 and
 [generated API reference](https://docs.rs/pqty-fls).
 
-`mirror_packages` publishes a complete runtime registry to a host-owned directory
-using the same verified package/store path. It processes providers serially,
-reuses verified public objects, and publishes the snapshot completion catalog
-last. See the [mirror layout](package-serving.md#complete-publication-before-serving).
+`pack_set` writes all packages of a registry snapshot as a
+[package set](package-set.md), through the same verified store. The crate
+`pqty-set` finds files in it.

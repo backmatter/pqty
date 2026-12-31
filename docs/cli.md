@@ -97,7 +97,7 @@ pqty lock main.tex --remote 2026-07-26 --package neurips@2025
 
 Locks with registry packages use
 [`pqty.lock/v2`](lockfile-schema.md#pqtylockv2). `package` accepts `--package`
-in the same way. `mirror` and `registry --runtime-files` serve TeX Live
+in the same way. `set` and `registry --runtime-files` serve TeX Live
 packages only.
 
 pqty accepts the index only with a valid signature and refuses to choose
@@ -584,13 +584,13 @@ The separate
 converts recorder output from kpathsea-based engines into `pqty.trace/v1`; its
 guide documents the adapter CLI, root classification, and portable paths.
 
-### Complete immutable package mirror
+### Package sets
 
-`pqty mirror --remote YYYY-MM-DD --tlpdb-sha256 sha256:HEX --store STORE --output ROOT`
-prepares and publishes all runtime providers serially. Registry and offline
-selection follow `package`; local `--tlpdb` or explicit `--tlpdb-url` are also
-supported. See [publication layout and completion semantics](package-serving.md#complete-publication-before-serving).
-Capabilities v1 advertises this command as `package_mirror: true`.
+`pqty set --remote YYYY-MM-DD --tlpdb-sha256 sha256:HEX --store STORE --output ROOT`
+packs all packages and fonts of a TeX Live date into one [package set](package-set.md).
+Registry and offline selection follow `package`; local `--tlpdb` or explicit
+`--tlpdb-url` are also supported.
+Capabilities v1 advertises this command as `package_set: true`.
 
 Package-container downloads make at most three attempts per checked source for
 transient connection/body-read failures, timeouts, and HTTP 408, 429, 500, 502,
