@@ -544,7 +544,62 @@ fn run_install(context: &ExecutionContext, args: InstallArgs) -> Result<(), Pqty
     Ok(())
 }
 
+/// Lock a paper for an engine that has a package set. The set answers all its
+/// requests, so the lock names the set and has only the packages that the
+/// project selects itself. It needs no TeX Live metadata, and without such
+/// packages no network either.
+fn run_lock_over_set(
+    context: &ExecutionContext,
+    args: LockArgs,
+    set: &str,
+) -> Result<(), PqtyError> {
+    let mut scanned = context.scan(&args.root)?;
+    crate::source::leave_out_requests(&mut scanned);
+    scanned.set = Some(set.to_string());
+    let source = context.index_source(None, args.tlpdb_url, None)?;
+    let (texlive, selection) = match &source {
+        IndexSource::Texlive(texlive) => (texlive, None),
+        IndexSource::Layered(texlive, selection) => (texlive, Some(selection)),
+        IndexSource::Registry(_) => {
+            return Err(PqtyError::usage("`--set` needs `--tlpdb-url`"));
+        }
+    };
+    let selected = selection.iter().flat_map(|selection| &selection.packages);
+    let selected: Vec<_> = selected.map(|request| request.name.clone()).collect();
+    let requirements = normalized_consumer_requirements(&[], &selected)?;
+    let digest = args.tlpdb_sha256.unwrap_or_default();
+    let reused = reuse_lock(&scanned, &args.output, &requirements, |lock| {
+        lock.set == scanned.set
+            && selection.map_or(lock.selections.is_empty(), |one| one.matches(lock))
+            && registry_selection_matches(lock, texlive.request.as_ref(), Some(&digest))
+    });
+    if let Some(lock) = reused {
+        return publish_refreshed_lock(&lock, &args.output);
+    }
+    let release = args.tlpdb_release.unwrap_or_default();
+    let mut index = texlive.identity(&digest, &release)?;
+    if let Some(selection) = selection {
+        let snapshot = selection.snapshot.as_deref();
+        index = selection
+            .client()?
+            .load_over(index, snapshot, &selection.packages)?;
+    }
+    let mut lock = scanned;
+    resolve(&mut lock, &index);
+    require_runtime(&mut lock, &index, &[], &selected)?;
+    let bytes = byte_source(source.request(), &index)?;
+    let store = context.config.store_dir(args.store);
+    hydrate_lock(&mut lock, &index, &bytes, &store)?;
+    ResolvedEnvironment::from_lock(&lock)?;
+    write_lock(&args.output, &lock)?;
+    println!("wrote {}", args.output.display());
+    Ok(())
+}
+
 fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError> {
+    if let Some(set) = args.set.clone() {
+        return run_lock_over_set(context, args, &set);
+    }
     let LockArgs {
         root,
         tlpdb,
@@ -554,15 +609,11 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
         mut required_providers,
         required_languages,
         tlpdb_sha256,
-        tlpdb_release,
         store,
         output,
-        provided,
+        ..
     } = args;
-    let mut scanned = context.scan(&root)?;
-    if let Some(provided) = provided {
-        crate::source::omit_provided(&mut scanned, &read_names(&provided)?);
-    }
+    let scanned = context.scan(&root)?;
     let index_source = context.index_source(tlpdb.clone(), tlpdb_url, remote)?;
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;
@@ -599,19 +650,7 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
             return publish_refreshed_lock(&lock, &output);
         }
     }
-    // Without a request, the paper only takes the identity of the registry.
-    let index = match (&index_source, &tlpdb_sha256, &tlpdb_release) {
-        (IndexSource::Texlive(texlive), Some(digest), Some(release))
-            if required_languages.is_empty()
-                && consumer_requirements.is_empty()
-                && !has_requests(&scanned)
-                // A build has found out that it needs these.
-                && read_lock(&output).map_or(true, |lock| lock.closure.is_empty()) =>
-        {
-            texlive.identity(digest, release)?
-        }
-        _ => index_source.load()?,
-    };
+    let index = index_source.load()?;
     if let Some(expected) = tlpdb_sha256.as_deref() {
         validate_tlpdb_digest(&index, expected)?;
     }
@@ -644,28 +683,6 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
     Ok(())
 }
 
-/// Whether a scanned paper names anything that is not in its project.
-fn has_requests(scanned: &LockFile) -> bool {
-    let local = |path: &Option<String>| path.is_some();
-    let classes = scanned.document_class.iter().chain(&scanned.loaded_classes);
-    !(scanned.unresolved.is_empty()
-        && classes.into_iter().all(|one| local(&one.resolved_path))
-        && scanned.packages.iter().all(|one| local(&one.resolved_path))
-        && scanned.inputs.iter().all(|one| local(&one.resolved_path))
-        && scanned
-            .bibliographies
-            .iter()
-            .all(|one| local(&one.resolved_path))
-        && scanned.graphics.iter().all(|one| local(&one.resolved_path)))
-}
-
-/// One name per line.
-fn read_names(path: &Path) -> Result<BTreeSet<String>, PqtyError> {
-    let text = std::fs::read_to_string(path).map_err(PqtyError::io(path))?;
-    let names = text.lines().map(str::trim).filter(|name| !name.is_empty());
-    Ok(names.map(str::to_string).collect())
-}
-
 fn publish_refreshed_lock(lock: &LockFile, output: &Path) -> Result<(), PqtyError> {
     if serde_json::to_vec(&lock)? == serde_json::to_vec(&read_lock(output)?)? {
         println!("current {}", output.display());
@@ -680,16 +697,13 @@ fn run_check_trace(lock: &Path, trace: &Path) -> Result<(), PqtyError> {
     let environment = ResolvedEnvironment::from_lock(&read_lock(lock)?)?;
     let report = environment.reconcile_trace(&read_trace(trace)?)?;
     publish_json(&report, None)?;
-    match report
-        .missing
-        .iter()
-        .filter(|input| !input.optional)
-        .count()
-    {
-        0 => Ok(()),
-        missing => Err(PqtyError::Usage(format!(
-            "runtime trace contains {missing} unlocked package input(s)"
-        ))),
+    if report.missing.is_empty() {
+        Ok(())
+    } else {
+        Err(PqtyError::Usage(format!(
+            "runtime trace contains {} unlocked package input(s)",
+            report.missing.len()
+        )))
     }
 }
 

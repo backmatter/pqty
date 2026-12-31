@@ -364,6 +364,7 @@ pub(super) fn single_file_store(store: &Path, bytes: &[u8]) -> LockFile {
         stage: LockStage::Exact,
         generated_with: "test".to_string(),
         environment: Environment::default(),
+        set: None,
         registries: vec![Registry {
             id: "test".to_string(),
             kind: RegistryKind::Tlnet,

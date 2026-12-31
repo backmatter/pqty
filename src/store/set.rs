@@ -380,7 +380,7 @@ fn together<T: Sync, U: Send>(
     let done = thread::scope(|scope| {
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
         let ended = || PqtyError::usage("a thread ended without a result");
-        let done = workers.into_iter().map(|worker| worker.join());
+        let done = workers.into_iter().map(thread::ScopedJoinHandle::join);
         let done = done.map(|done| done.unwrap_or_else(|_| Err(ended())));
         done.collect::<Result<Vec<_>, _>>()
     });

@@ -83,8 +83,10 @@ fn table<const FIELDS: usize>(bytes: &[u8], rows: usize) -> Option<(&[[Number; F
 }
 
 impl<'a> Index<'a> {
-    /// Read an index. There is none if the bytes are damaged or of another
-    /// version of the format.
+    /// Read an index. There is none if the bytes are of another version of the
+    /// format or end too early. This only looks at the sizes of the tables, so
+    /// that an engine can do it every time it begins. Somebody who does not
+    /// know the SHA-256 of the bytes calls [`is_sound`](Self::is_sound) too.
     #[must_use]
     pub fn new(bytes: &'a [u8]) -> Option<Self> {
         let (header, rest) = bytes.split_at_checked(HEADER)?;
@@ -97,19 +99,19 @@ impl<'a> Index<'a> {
         let (parts, rest) = table(rest, number(parts))?;
         let (packages, rest) = table(rest, number(packages))?;
         let (owners, text) = rest.split_at_checked(number(files).checked_mul(2)?)?;
-        let index = Self {
+        Some(Self {
             names,
             places,
             owners: owners.as_chunks().0,
             parts,
             packages,
             text,
-        };
-        index.is_sound().then_some(index)
+        })
     }
 
     /// Whether everything that an entry points to is there.
-    fn is_sound(&self) -> bool {
+    #[must_use]
+    pub fn is_sound(&self) -> bool {
         let has_text = |rows: &[[Number; 2]]| {
             let mut texts = rows.iter().flatten();
             texts.all(|start| self.text_at(*start).is_some())
@@ -291,18 +293,20 @@ mod tests {
     #[test]
     fn damaged_indexes_are_refused() {
         let bytes = example();
+        let is_sound = |bytes: &[u8]| Index::new(bytes).is_some_and(|index| index.is_sound());
         for size in 0..bytes.len() {
-            assert!(Index::new(&bytes[..size]).is_none(), "{size}");
+            assert!(!is_sound(&bytes[..size]), "{size}");
         }
+        assert!(is_sound(&bytes));
         let mut other = bytes.clone();
         other[7] = 2;
-        assert!(Index::new(&other).is_none(), "another version");
+        assert!(!is_sound(&other), "another version");
         // The part, start and size of the first file.
         let places = HEADER + PATHS.len() * size_of::<Name>();
         for at in [places, places + 4, places + 8] {
             let mut other = bytes.clone();
             other[at..at + 4].fill(0xff);
-            assert!(Index::new(&other).is_none(), "{at}");
+            assert!(!is_sound(&other), "{at}");
         }
     }
 }

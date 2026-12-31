@@ -29,7 +29,7 @@ date and one registry snapshot, and everything reads that set.
   index has the name, directory, place and package of every file. A part has the
   files of one directory or a few, so that a paper needs few requests.
 - **Identity.** The SHA-256 of the index fixes every byte of every package. A
-  lock names it, and the packages with files that the paper has read.
+  lock names it, so it does not need to list the packages of the set.
 - **Configuration.** pqty also writes what TeX Live's installer would:
   `language.dat` and `pdftex.map`, from the declarations of all packages.
 - **Code.** The crate `pqty-set` reads and writes the format. It has no
@@ -42,12 +42,21 @@ made from the set, such as formats, but not the set.
 A package that a project selects itself, in another version for example, still
 comes through `pqty.lock` and goes before the set.
 
+This is not how npm and Cargo work, which solve for a version of each package.
+LaTeX packages do not say which versions of others they work with, and are only
+tried with those of the same day. Their declared dependencies are not complete
+either: TeX asks for a file by its name when it comes to it. So all packages of a
+day belong together, as in Debian's snapshots, Nixpkgs and Stackage, and the index
+has every file.
+
 ## Consequences
 
 - An engine release no longer contains gigabytes of packages. A set is published
   once per date, and not again for every version of an engine.
-- `--provided`, optional trace inputs and `pqty mirror` lose their only users
-  and are removed.
+- `pqty lock --set` replaces `--provided`. Optional trace inputs and `pqty mirror`
+  lose their only users and are removed.
+- A style that the registry gets after the date of the set is not found by itself.
+  A project has to select it.
 - Shipout alone has no packages. It runs through texe, or with an installed
   TeX Live.
 - Engines from TeX Live, such as pdfLaTeX, take their packages from the same set,

@@ -400,7 +400,6 @@ fn assert_capabilities_v1() {
     // byte-for-byte intact and still validates against the current schema.
     for (name, expected) in [
         ("install_reuse_matching_tree", serde_json::json!(true)),
-        ("engine_files", serde_json::json!(true)),
         ("registry_index", serde_json::json!(true)),
         ("language_requirements", serde_json::json!(true)),
         ("file_export", serde_json::json!(true)),

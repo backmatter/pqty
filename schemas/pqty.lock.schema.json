@@ -42,6 +42,11 @@
         "$ref": "#/$defs/registry"
       }
     },
+    "set": {
+      "description": "SHA-256 of the index of the package set that has all other packages.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "consumer_requirements": {
       "$ref": "#/$defs/consumer_requirements"
     },
