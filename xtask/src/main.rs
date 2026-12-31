@@ -2,11 +2,13 @@
 
 mod command;
 mod registry;
+mod set;
 mod tex;
 mod upstream;
 
 use std::error::Error;
 use std::io;
+use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -31,8 +33,12 @@ fn run() -> Result<()> {
         }
         [command, case] if command == "registry" && case == "upstream" => upstream::verify(),
         [command, selected @ ..] if command == "registry" => registry::verify(selected),
+        [command, step, root, output] if command == "set" && step == "archive" => {
+            set::archive(Path::new(root), Path::new(output))
+        }
+        [command, texlive, registry] if command == "set" => set::make(texlive, registry),
         _ => Err(message(
-            "usage:\n  cargo xtask tex\n  cargo xtask tex common\n  cargo xtask tex convergence\n  cargo xtask tex corpus [CASE...]\n  cargo xtask registry [--changed-since REF] [--published DIR] [PAPER...]\n  cargo xtask registry arxiv [ID...]\n  cargo xtask registry upstream",
+            "usage:\n  cargo xtask tex\n  cargo xtask tex common\n  cargo xtask tex convergence\n  cargo xtask tex corpus [CASE...]\n  cargo xtask registry [--changed-since REF] [--published DIR] [PAPER...]\n  cargo xtask registry arxiv [ID...]\n  cargo xtask registry upstream\n  cargo xtask set TEXLIVE-DATE REGISTRY-DATE\n  cargo xtask set archive ROOT FILE",
         )),
     }
 }

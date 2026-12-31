@@ -1666,6 +1666,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "pqty",
+ "pqty-set",
  "serde",
  "serde_json",
  "tempfile",
