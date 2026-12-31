@@ -171,6 +171,12 @@ impl<'a> Index<'a> {
         Package { name, version }
     }
 
+    /// The number of parts.
+    #[must_use]
+    pub fn parts(&self) -> usize {
+        self.parts.len()
+    }
+
     /// A part by its number.
     #[must_use]
     pub fn part(&self, part: usize) -> Option<Part> {
@@ -275,7 +281,7 @@ mod tests {
         let index = Index::new(&bytes).unwrap();
         let top = index.find(b"top.tex", &["tex/"]).unwrap();
         assert_eq!(index.part(index.place(top).part).unwrap().sha256, [2; 32]);
-        assert_eq!(index.part(2), None);
+        assert_eq!((index.parts(), index.part(2)), (2, None));
         let package = index.package(top);
         assert_eq!((package.name, package.version), ("two", "2025-01-02"));
         let first = index.find(b"later/a.sty", &["tex/"]).unwrap();

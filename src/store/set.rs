@@ -1,7 +1,10 @@
 //! Pack all packages and fonts of one TeX Live date into a package set.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use pqty_set::{Entry, Package, Part, Place};
 use serde::{Deserialize, Serialize};
@@ -14,7 +17,7 @@ use super::{
 use crate::registry::FontMapKind;
 use crate::{
     IndexPackage, PackageByteSource, PackageRegistry as _, PqtyError, Registry, TlpdbIndex,
-    atomic_write, publish_file, temporary_file,
+    atomic_write, publish_verifiable_file, temporary_file,
 };
 
 /// Schema of the document that names a package set.
@@ -308,31 +311,35 @@ fn write_parts(
         .map(|(path, file)| (path.clone(), file.contents.size()))
         .collect();
     let found: Vec<_> = files.values().collect();
-    let mut entries = Vec::with_capacity(files.len());
-    let mut parts = Vec::new();
-    for range in pqty_set::layout(&sizes) {
+    let layout = pqty_set::layout(&sizes);
+    let write_part = |range: &Range<usize>| {
         let mut bytes = Vec::new();
-        for at in range {
-            let file = found[at];
-            let place = Place {
-                part: parts.len(),
-                start: bytes.len(),
-                size: file.contents.size(),
-            };
+        for file in &found[range.clone()] {
             file.contents.append_to(&mut bytes, store)?;
-            let entry = Entry {
-                path: sizes[at].0.clone(),
-                place,
-                package: file.package,
-            };
-            entries.push((file.source, entry));
         }
         let sha256 = Sha256::digest(&bytes).into();
         write_file(directory, &sha256, &bytes)?;
-        parts.push(Part {
-            size: bytes.len(),
-            sha256,
-        });
+        let size = bytes.len();
+        Ok(Part { size, sha256 })
+    };
+    let parts = together(&layout, write_part)?;
+    let mut entries = Vec::with_capacity(files.len());
+    for (part, range) in layout.into_iter().enumerate() {
+        let mut start = 0;
+        for at in range {
+            let (path, size) = &sizes[at];
+            let entry = Entry {
+                path: path.clone(),
+                place: Place {
+                    part,
+                    start,
+                    size: *size,
+                },
+                package: found[at].package,
+            };
+            entries.push((found[at].source, entry));
+            start += size;
+        }
     }
     entries.sort_by(|(one, a), (other, b)| {
         let order = pqty_set::order(&a.path).cmp(&pqty_set::order(&b.path));
@@ -348,6 +355,40 @@ fn write_parts(
     Ok((index, parts.len()))
 }
 
+/// Do something with each entry of a list, in several threads. After an error,
+/// nobody begins with another entry.
+fn together<T: Sync, U: Send>(
+    list: &[T],
+    work: impl Fn(&T) -> Result<U, PqtyError> + Sync,
+) -> Result<Vec<U>, PqtyError> {
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(entry) = list.get(at) else {
+                return Ok(done);
+            };
+            let result = work(entry);
+            if result.is_err() {
+                next.store(list.len(), Ordering::Relaxed);
+            }
+            done.push((at, result?));
+        }
+    };
+    let threads = thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2));
+    let done = thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(worker)).collect();
+        let ended = || PqtyError::usage("a thread ended without a result");
+        let done = workers.into_iter().map(|worker| worker.join());
+        let done = done.map(|done| done.unwrap_or_else(|_| Err(ended())));
+        done.collect::<Result<Vec<_>, _>>()
+    });
+    let mut done: Vec<_> = done?.into_iter().flatten().collect();
+    done.sort_unstable_by_key(|(at, _)| *at);
+    Ok(done.into_iter().map(|(_, result)| result).collect())
+}
+
 /// Write a file under its SHA-256, unless a sound one is there.
 fn write_file(directory: &Path, sha256: &[u8; 32], bytes: &[u8]) -> Result<(), PqtyError> {
     let path = directory.join(hex::encode(sha256));
@@ -356,7 +397,7 @@ fn write_file(directory: &Path, sha256: &[u8; 32], bytes: &[u8]) -> Result<(), P
     }
     let mut pending = temporary_file(&path, "set-part")?;
     std::io::Write::write_all(&mut pending, bytes).map_err(PqtyError::io(&path))?;
-    publish_file(pending, &path)
+    publish_verifiable_file(pending, &path)
 }
 
 #[cfg(test)]
