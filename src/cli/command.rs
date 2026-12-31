@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::cli::args::{
-    Cli, Command, ConvergeArgs, FontMapsArgs, InstallArgs, LanguagesArgs, LockArgs, MirrorArgs,
-    PackageArgs, PackageFileArgs, RegistryAction, RegistryArgs, RemoteSelector, RequireArgs,
-    ResolveArgs, TreeArgs, WhyArgs,
+    Cli, Command, ConvergeArgs, FontMapsArgs, InstallArgs, LanguagesArgs, LockArgs, PackageArgs,
+    PackageFileArgs, RegistryAction, RegistryArgs, RemoteSelector, RequireArgs, ResolveArgs,
+    SetArgs, TreeArgs, WhyArgs,
 };
 use crate::cli::config::Config;
 use crate::cli::index::{IndexSource, RegistrySelection, TexliveSource, merge_requests};
@@ -13,8 +13,8 @@ use crate::cli::protocol::Capabilities;
 use crate::registry::{PublicKey, SigningKey};
 use crate::{
     BibliographyKind, ConsumerRequirements, ConvergenceStatus, InputKind, LockFile, LockStage,
-    PackageRequest, PqtyError, RegistryLocation, RegistryRequest, ResolvedEnvironment, TlpdbIndex,
-    byte_source, converge_trace, fail_on_unresolved_packages, hydrate_lock,
+    PackageRequest, PqtyError, RegistryLocation, RegistryRequest, ResolvedEnvironment, SetSource,
+    TlpdbIndex, byte_source, converge_trace, fail_on_unresolved_packages, hydrate_lock,
     install_locked_with_policy, load_convergence_index, normalized_consumer_requirements,
     print_explanation, print_tree, print_why, progress, read_lock, read_trace, require_runtime,
     resolve, scan_cli_project, stable_convergence_report, tlnet_base_from_tlpdb_url,
@@ -78,7 +78,7 @@ pub(super) fn run(cli: Cli) -> Result<(), PqtyError> {
         }
         Command::Capabilities { schema: _ } => publish_json(&Capabilities::current(), None),
         Command::Package(args) => run_package(&context, args),
-        Command::Mirror(args) => run_mirror(&context, args),
+        Command::Set(args) => run_set(&context, args),
         Command::PackageFile(args) => run_package_file(&context, args),
         Command::Files {
             lock,
@@ -382,18 +382,36 @@ fn run_package(context: &ExecutionContext, args: PackageArgs) -> Result<(), Pqty
     publish_json(&package, args.output.as_deref())
 }
 
-fn run_mirror(context: &ExecutionContext, args: MirrorArgs) -> Result<(), PqtyError> {
+fn run_set(context: &ExecutionContext, args: SetArgs) -> Result<(), PqtyError> {
     let texlive = context.texlive_source(args.tlpdb, args.tlpdb_url, args.remote)?;
     let index = texlive.load()?;
     if let Some(expected) = args.tlpdb_sha256 {
         validate_tlpdb_digest(&index, &expected)?;
     }
-    crate::mirror_packages(
-        &index,
-        &byte_source(texlive.request.as_ref(), &index)?,
+    let source = |index: TlpdbIndex, only| -> Result<SetSource, PqtyError> {
+        let bytes = byte_source(texlive.request.as_ref(), &index)?;
+        Ok(SetSource { index, bytes, only })
+    };
+    // A set can be made again, so a registry only takes part with its date.
+    let more = if context.snapshot.is_some() {
+        let selection = context.registry_selection()?;
+        let client = selection.client()?;
+        client.beside(&index, selection.snapshot.as_deref())?
+    } else {
+        Vec::new()
+    };
+    let mut sources = vec![source(index, None)?];
+    for (index, only) in more {
+        sources.push(source(index, only)?);
+    }
+    let set = crate::pack_set(
+        &sources,
         &context.config.store_dir(args.store),
         &args.output,
-    )
+    )?;
+    println!("{} files in {} parts", set.files, set.parts);
+    println!("{}", set.index);
+    Ok(())
 }
 
 fn run_package_file(context: &ExecutionContext, args: PackageFileArgs) -> Result<(), PqtyError> {
@@ -526,7 +544,62 @@ fn run_install(context: &ExecutionContext, args: InstallArgs) -> Result<(), Pqty
     Ok(())
 }
 
+/// Lock a paper for an engine that has a package set. The set answers all its
+/// requests, so the lock names the set and has only the packages that the
+/// project selects itself. It needs no TeX Live metadata, and without such
+/// packages no network either.
+fn run_lock_over_set(
+    context: &ExecutionContext,
+    args: LockArgs,
+    set: &str,
+) -> Result<(), PqtyError> {
+    let mut scanned = context.scan(&args.root)?;
+    crate::source::leave_out_requests(&mut scanned);
+    scanned.set = Some(set.to_string());
+    let source = context.index_source(None, args.tlpdb_url, None)?;
+    let (texlive, selection) = match &source {
+        IndexSource::Texlive(texlive) => (texlive, None),
+        IndexSource::Layered(texlive, selection) => (texlive, Some(selection)),
+        IndexSource::Registry(_) => {
+            return Err(PqtyError::usage("`--set` needs `--tlpdb-url`"));
+        }
+    };
+    let selected = selection.iter().flat_map(|selection| &selection.packages);
+    let selected: Vec<_> = selected.map(|request| request.name.clone()).collect();
+    let requirements = normalized_consumer_requirements(&[], &selected)?;
+    let digest = args.tlpdb_sha256.unwrap_or_default();
+    let reused = reuse_lock(&scanned, &args.output, &requirements, |lock| {
+        lock.set == scanned.set
+            && selection.map_or(lock.selections.is_empty(), |one| one.matches(lock))
+            && registry_selection_matches(lock, texlive.request.as_ref(), Some(&digest))
+    });
+    if let Some(lock) = reused {
+        return publish_refreshed_lock(&lock, &args.output);
+    }
+    let release = args.tlpdb_release.unwrap_or_default();
+    let mut index = texlive.identity(&digest, &release)?;
+    if let Some(selection) = selection {
+        let snapshot = selection.snapshot.as_deref();
+        index = selection
+            .client()?
+            .load_over(index, snapshot, &selection.packages)?;
+    }
+    let mut lock = scanned;
+    resolve(&mut lock, &index);
+    require_runtime(&mut lock, &index, &[], &selected)?;
+    let bytes = byte_source(source.request(), &index)?;
+    let store = context.config.store_dir(args.store);
+    hydrate_lock(&mut lock, &index, &bytes, &store)?;
+    ResolvedEnvironment::from_lock(&lock)?;
+    write_lock(&args.output, &lock)?;
+    println!("wrote {}", args.output.display());
+    Ok(())
+}
+
 fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError> {
+    if let Some(set) = args.set.clone() {
+        return run_lock_over_set(context, args, &set);
+    }
     let LockArgs {
         root,
         tlpdb,
@@ -536,15 +609,11 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
         mut required_providers,
         required_languages,
         tlpdb_sha256,
-        tlpdb_release,
         store,
         output,
-        provided,
+        ..
     } = args;
-    let mut scanned = context.scan(&root)?;
-    if let Some(provided) = provided {
-        crate::source::omit_provided(&mut scanned, &read_names(&provided)?);
-    }
+    let scanned = context.scan(&root)?;
     let index_source = context.index_source(tlpdb.clone(), tlpdb_url, remote)?;
     let consumer_requirements =
         normalized_consumer_requirements(&required_files, &required_providers)?;
@@ -581,19 +650,7 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
             return publish_refreshed_lock(&lock, &output);
         }
     }
-    // Without a request, the paper only takes the identity of the registry.
-    let index = match (&index_source, &tlpdb_sha256, &tlpdb_release) {
-        (IndexSource::Texlive(texlive), Some(digest), Some(release))
-            if required_languages.is_empty()
-                && consumer_requirements.is_empty()
-                && !has_requests(&scanned)
-                // A build has found out that it needs these.
-                && read_lock(&output).map_or(true, |lock| lock.closure.is_empty()) =>
-        {
-            texlive.identity(digest, release)?
-        }
-        _ => index_source.load()?,
-    };
+    let index = index_source.load()?;
     if let Some(expected) = tlpdb_sha256.as_deref() {
         validate_tlpdb_digest(&index, expected)?;
     }
@@ -626,33 +683,11 @@ fn run_lock(context: &ExecutionContext, args: LockArgs) -> Result<(), PqtyError>
     Ok(())
 }
 
-/// Whether a scanned paper names anything that is not in its project.
-fn has_requests(scanned: &LockFile) -> bool {
-    let local = |path: &Option<String>| path.is_some();
-    let classes = scanned.document_class.iter().chain(&scanned.loaded_classes);
-    !(scanned.unresolved.is_empty()
-        && classes.into_iter().all(|one| local(&one.resolved_path))
-        && scanned.packages.iter().all(|one| local(&one.resolved_path))
-        && scanned.inputs.iter().all(|one| local(&one.resolved_path))
-        && scanned
-            .bibliographies
-            .iter()
-            .all(|one| local(&one.resolved_path))
-        && scanned.graphics.iter().all(|one| local(&one.resolved_path)))
-}
-
-/// One name per line.
-fn read_names(path: &Path) -> Result<BTreeSet<String>, PqtyError> {
-    let text = std::fs::read_to_string(path).map_err(PqtyError::io(path))?;
-    let names = text.lines().map(str::trim).filter(|name| !name.is_empty());
-    Ok(names.map(str::to_string).collect())
-}
-
 fn publish_refreshed_lock(lock: &LockFile, output: &Path) -> Result<(), PqtyError> {
     if serde_json::to_vec(&lock)? == serde_json::to_vec(&read_lock(output)?)? {
         println!("current {}", output.display());
     } else {
-        write_lock(output, lock)?;
+        crate::refresh_lock(output, lock)?;
         println!("refreshed {}", output.display());
     }
     Ok(())
@@ -662,16 +697,13 @@ fn run_check_trace(lock: &Path, trace: &Path) -> Result<(), PqtyError> {
     let environment = ResolvedEnvironment::from_lock(&read_lock(lock)?)?;
     let report = environment.reconcile_trace(&read_trace(trace)?)?;
     publish_json(&report, None)?;
-    match report
-        .missing
-        .iter()
-        .filter(|input| !input.optional)
-        .count()
-    {
-        0 => Ok(()),
-        missing => Err(PqtyError::Usage(format!(
-            "runtime trace contains {missing} unlocked package input(s)"
-        ))),
+    if report.missing.is_empty() {
+        Ok(())
+    } else {
+        Err(PqtyError::Usage(format!(
+            "runtime trace contains {} unlocked package input(s)",
+            report.missing.len()
+        )))
     }
 }
 

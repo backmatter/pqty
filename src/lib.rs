@@ -96,7 +96,7 @@ static OPERATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod temporary;
 pub(crate) use temporary::{
-    publish_file, publish_verifiable_file, temporary_directory, temporary_file,
+    publish_file, publish_replaceable_file, temporary_directory, temporary_file,
 };
 
 mod error;
@@ -118,7 +118,7 @@ pub use artifact::{
 pub(crate) use artifact::{
     atomic_write, closure_by_provider, fail_on_unresolved_packages, font_filename_is_case_folded,
     invalid_artifact_text, json_document, lowercase_hex, non_local_requests, normalize_trace_path,
-    resource_kind, unique_sibling, usable_parent, validate_provider_identifier,
+    refresh_lock, resource_kind, unique_sibling, usable_parent, validate_provider_identifier,
     validate_sha256_colon, validate_tds_path, write_creating_parent,
 };
 
@@ -156,10 +156,10 @@ mod store;
 use store::BoundedWriter;
 pub use store::{
     BUNDLE_SCHEMA, FILE_MANIFEST_SCHEMA, FileManifest, ManifestFile, MaterializeReport,
-    PACKAGE_SCHEMA, PackageByteSource, PackageFile, PackageManifest, copy_package_file,
-    copy_verified_file, export_bundle, export_file, export_file_manifest, export_package_file,
-    hydrate_lock, import_bundle, install_locked, materialize_from_store, mirror_packages,
-    prepare_package, provider_for_file,
+    PACKAGE_SCHEMA, PackageByteSource, PackageFile, PackageManifest, PackageSet, SET_SCHEMA,
+    SetSource, copy_package_file, copy_verified_file, export_bundle, export_file,
+    export_file_manifest, export_package_file, hydrate_lock, import_bundle, install_locked,
+    materialize_from_store, pack_set, prepare_package, provider_for_file,
 };
 pub(crate) use store::{
     MetadataCachePolicy, RegistryClient, RegistryLocation, RegistryRequest, add_trace_providers,

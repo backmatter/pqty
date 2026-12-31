@@ -232,7 +232,6 @@ fn stable_duplicate_basename_is_ambiguous_but_exact_path_is_not() {
         resolved: Some("tex/latex/arabtex/afoot.sty".to_string()),
         scope: TraceScope::Package,
         kind: Some(ResourceKind::Tex),
-        optional: false,
     };
     let (_, request, providers) = trace_provider_candidates(&index, &input).unwrap();
     assert_eq!(request, "afoot.sty");
@@ -291,6 +290,7 @@ fn resolve_builds_transitive_closure() {
         stage: LockStage::Scanned,
         generated_with: "test".to_string(),
         environment: Environment::default(),
+        set: None,
         registries: Vec::new(),
         consumer_requirements: ConsumerRequirements::default(),
         root: "main.tex".to_string(),

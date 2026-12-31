@@ -26,11 +26,9 @@ pub(crate) struct Capabilities {
     pub(crate) language_requirements: bool,
     pub(crate) file_export: bool,
     pub(crate) package_schema: &'static str,
-    pub(crate) package_mirror: bool,
+    pub(crate) package_set: bool,
     /// `install --reuse-matching-tree` is available.
     pub(crate) install_reuse_matching_tree: bool,
-    /// `lock --provided` and optional trace inputs are available.
-    pub(crate) engine_files: bool,
     /// `--registry` resolves against pqty registries, producing
     /// `pqty.lock/v2` and `pqty.env/v2`.
     pub(crate) registry_index: bool,
@@ -49,7 +47,6 @@ impl Capabilities {
             progress_schema: PROGRESS_SCHEMA,
             bundle_schema: crate::BUNDLE_SCHEMA,
             install_reuse_matching_tree: true,
-            engine_files: true,
             registry_index: true,
             languages_schema: crate::LANGUAGES_SCHEMA,
             file_manifest_schema: crate::FILE_MANIFEST_SCHEMA,
@@ -57,7 +54,7 @@ impl Capabilities {
             language_requirements: true,
             file_export: true,
             package_schema: crate::PACKAGE_SCHEMA,
-            package_mirror: true,
+            package_set: true,
         }
     }
 }

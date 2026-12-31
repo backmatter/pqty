@@ -206,7 +206,7 @@ fn a_command_takes_one_texlive_database() {
         &["resolve", "main.tex"],
         &["lock", "main.tex"],
         &["package", "--provider", "foo"],
-        &["mirror", "--output", "mirror"],
+        &["set", "--output", "set"],
         &["font-maps"],
         &["languages", "--language", "demo"],
         &["converge", "--trace", "trace.json"],

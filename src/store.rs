@@ -405,13 +405,13 @@ pub(crate) use artifact::{ArtifactCache, InspectedFile};
 mod bundle;
 mod container;
 mod file_export;
-mod mirror;
 mod package;
-pub use mirror::mirror_packages;
+mod set;
 pub use package::{
     PACKAGE_SCHEMA, PackageFile, PackageManifest, copy_package_file, export_package_file,
     prepare_package, provider_for_file,
 };
+pub use set::{PackageSet, SET_SCHEMA, SetSource, pack_set};
 mod file_manifest;
 mod stream;
 pub use file_export::{copy_verified_file, export_file};

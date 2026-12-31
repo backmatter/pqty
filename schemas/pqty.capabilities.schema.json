@@ -46,9 +46,6 @@
     "install_reuse_matching_tree": {
       "type": "boolean"
     },
-    "engine_files": {
-      "type": "boolean"
-    },
     "registry_index": {
       "type": "boolean"
     },
@@ -70,7 +67,7 @@
     "package_schema": {
       "const": "pqty.package/v1"
     },
-    "package_mirror": {
+    "package_set": {
       "type": "boolean"
     }
   },

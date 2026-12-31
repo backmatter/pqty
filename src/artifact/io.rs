@@ -55,6 +55,17 @@ pub fn write_lock(path: &Path, lock: &LockFile) -> Result<(), PqtyError> {
     atomic_write(path, &json_document(lock)?)
 }
 
+/// Replace a lock with one that has the same packages. Only what it says of the
+/// project's own files is new. That changes with every edit, and an edit does not
+/// wait for the disk.
+pub(crate) fn refresh_lock(path: &Path, lock: &LockFile) -> Result<(), PqtyError> {
+    validate_lock(lock)?;
+    let mut file = crate::temporary_file(path, "write")?;
+    file.write_all(&json_document(lock)?)
+        .map_err(PqtyError::io(file.path()))?;
+    crate::publish_replaceable_file(file, path)
+}
+
 /// Indented JSON that ends with a newline.
 pub(crate) fn json_document(value: &impl Serialize) -> Result<Vec<u8>, PqtyError> {
     let mut bytes = serde_json::to_vec_pretty(value)?;

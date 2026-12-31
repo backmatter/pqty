@@ -55,6 +55,7 @@ impl ScanContext {
             generated_with: concat!("pqty ", env!("CARGO_PKG_VERSION")).to_string(),
             environment: Environment::default(),
             registries: Vec::new(),
+            set: None,
             selections: Vec::new(),
             consumer_requirements: ConsumerRequirements::default(),
             root: self.root.as_str().to_string(),

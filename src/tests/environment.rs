@@ -30,28 +30,24 @@ fn environment_manifest_reconciles_engine_neutral_traces() {
                     resolved: Some("texmf-dist/tex/latex/foo/foo.sty".to_string()),
                     scope: TraceScope::Package,
                     kind: Some(ResourceKind::Tex),
-                    optional: false,
                 },
                 ObservedInput {
                     requested: "plain.fmt".to_string(),
                     resolved: None,
                     scope: TraceScope::Engine,
                     kind: Some(ResourceKind::Format),
-                    optional: false,
                 },
                 ObservedInput {
                     requested: "missing.sty".to_string(),
                     resolved: None,
                     scope: TraceScope::Package,
                     kind: Some(ResourceKind::Tex),
-                    optional: false,
                 },
                 ObservedInput {
                     requested: "foo.sty".to_string(),
                     resolved: Some("tex/latex/other/foo.sty".to_string()),
                     scope: TraceScope::Package,
                     kind: Some(ResourceKind::Tex),
-                    optional: false,
                 },
             ],
         })
@@ -79,6 +75,7 @@ fn environment_test_lock() -> LockFile {
         stage: LockStage::Exact,
         generated_with: "test".to_string(),
         environment: Environment::default(),
+        set: None,
         registries: vec![Registry {
             id: "test".to_string(),
             kind: RegistryKind::Tlnet,
@@ -137,21 +134,18 @@ fn property_trace_reconciliation_partitions_generated_input_orders() {
             resolved: Some("tex/latex/foo/foo.sty".to_string()),
             scope: TraceScope::Package,
             kind: Some(ResourceKind::Tex),
-            optional: false,
         },
         ObservedInput {
             requested: "missing.sty".to_string(),
             resolved: None,
             scope: TraceScope::Package,
             kind: Some(ResourceKind::Tex),
-            optional: false,
         },
         ObservedInput {
             requested: "main.tex".to_string(),
             resolved: Some("main.tex".to_string()),
             scope: TraceScope::Project,
             kind: Some(ResourceKind::Tex),
-            optional: false,
         },
     ];
     for rotation in 0..inputs.len() {
@@ -233,21 +227,18 @@ fn trace_convergence_adds_and_hydrates_a_deterministic_provider_closure() {
                 resolved: Some("tex/latex/alpha/alpha.sty".to_string()),
                 scope: TraceScope::Package,
                 kind: Some(ResourceKind::Tex),
-                optional: false,
             },
             ObservedInput {
                 requested: "beta.sty".to_string(),
                 resolved: Some("texmf-dist/tex/latex/beta/beta.sty".to_string()),
                 scope: TraceScope::Package,
                 kind: Some(ResourceKind::Tex),
-                optional: false,
             },
             ObservedInput {
                 requested: "pdflatex.fmt".to_string(),
                 resolved: None,
                 scope: TraceScope::Engine,
                 kind: Some(ResourceKind::Format),
-                optional: false,
             },
         ],
     };
@@ -331,7 +322,6 @@ fn trace_convergence_finds_fonts_by_folded_filename_and_by_family() {
                 resolved: None,
                 scope: TraceScope::Package,
                 kind: Some(kind),
-                optional: false,
             }],
         };
 
@@ -368,14 +358,12 @@ fn unresolved_trace_convergence_does_not_partially_change_the_lock() {
                 resolved: None,
                 scope: TraceScope::Package,
                 kind: Some(ResourceKind::Tex),
-                optional: false,
             },
             ObservedInput {
                 requested: "unknown.sty".to_string(),
                 resolved: None,
                 scope: TraceScope::Package,
                 kind: Some(ResourceKind::Tex),
-                optional: false,
             },
         ],
     };
@@ -393,36 +381,6 @@ fn unresolved_trace_convergence_does_not_partially_change_the_lock() {
         ConvergenceUnresolvedReason::NoProvider
     );
     assert_eq!(serde_json::to_vec(&lock).unwrap(), before);
-}
-
-#[test]
-fn optional_inputs_never_keep_the_others_from_converging() {
-    let (temporary, index, mut lock) = convergence_fixture();
-    let root = temporary.path();
-    let optional = |requested: &str| ObservedInput {
-        requested: requested.to_string(),
-        resolved: None,
-        scope: TraceScope::Package,
-        kind: None,
-        optional: true,
-    };
-    let mut trace = InputTrace {
-        schema: TRACE_SCHEMA.to_string(),
-        producer: None,
-        environment_fingerprint: None,
-        inputs: vec![optional("unknown.cfg")],
-    };
-    let before = serde_json::to_vec(&lock).unwrap();
-    let report = converge(&mut lock, &trace, &index, root).unwrap();
-    assert_eq!(report.status, ConvergenceStatus::Stable);
-    assert_eq!(report.unresolved[0].input.requested, "unknown.cfg");
-    assert_eq!(serde_json::to_vec(&lock).unwrap(), before);
-
-    trace.inputs.push(optional("beta.sty"));
-    let report = converge(&mut lock, &trace, &index, root).unwrap();
-    assert_eq!(report.status, ConvergenceStatus::Changed);
-    assert_eq!(report.added_providers, ["beta", "gamma"]);
-    assert_eq!(report.unresolved.len(), 1);
 }
 
 #[test]
@@ -453,7 +411,6 @@ fn trace_convergence_rejects_different_registry_metadata() {
             resolved: None,
             scope: TraceScope::Package,
             kind: Some(ResourceKind::Tex),
-            optional: false,
         }],
     };
 

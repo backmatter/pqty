@@ -36,6 +36,7 @@ Runtime convergence preserves the `exact` stage.
 | `unresolved` | Declarations static scanning could not resolve, and fonts no package ships. |
 | `environment` | Known compatibility constraints. |
 | `registries` | Registry origin and exact metadata identity. |
+| `set` | The [package set](package-set.md) of the engine, if it has one. It has all packages that `closure` lacks. |
 | `consumer_requirements` | Explicit provider and TDS-file requirements. |
 | `closure` | Complete direct and transitive provider set. |
 

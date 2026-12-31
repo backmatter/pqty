@@ -44,10 +44,10 @@ pub(crate) fn temporary_directory(
 }
 
 /// Replace `output` with content whose digest every reader checks, such as a
-/// cached container. A power loss may damage such a file, but a reader then
-/// rejects it and fetches it again, so waiting for the disk buys no safety.
+/// cached container, or that the next run writes again. A power loss may damage
+/// such a file, but a reader then rejects it, so nobody waits for the disk.
 /// Everything else belongs in [`publish_file`].
-pub(crate) fn publish_verifiable_file(
+pub(crate) fn publish_replaceable_file(
     file: tempfile::NamedTempFile,
     output: &Path,
 ) -> Result<(), PqtyError> {
@@ -64,7 +64,7 @@ pub(crate) fn publish_file(file: tempfile::NamedTempFile, output: &Path) -> Resu
     file.as_file()
         .sync_all()
         .map_err(PqtyError::io(file.path()))?;
-    publish_verifiable_file(file, output)?;
+    publish_replaceable_file(file, output)?;
     // Match artifact publication's existing best-effort directory durability.
     if let Ok(directory) = fs::File::open(usable_parent(output)) {
         let _ = directory.sync_all();

@@ -22,7 +22,7 @@ use crate::{
 /// metadata digest used for lock provenance.
 pub struct TlpdbIndex {
     /// provider name -> metadata
-    pub(super) packages: BTreeMap<String, IndexPackage>,
+    pub(crate) packages: BTreeMap<String, IndexPackage>,
     /// installed file basename (e.g. "graphicx.sty") -> provider candidates.
     by_file: BTreeMap<String, Vec<String>>,
     /// normalized TDS path -> provider candidates.
@@ -512,6 +512,21 @@ impl TlpdbIndex {
             })
             .collect()
     }
+    /// The same registry without its packages, as a base for those of another.
+    pub(crate) fn emptied(&self) -> Self {
+        Self {
+            packages: BTreeMap::new(),
+            by_file: BTreeMap::new(),
+            by_path: BTreeMap::new(),
+            texmf_root: self.texmf_root.clone(),
+            release: self.release.clone(),
+            snapshot_override: self.snapshot_override.clone(),
+            metadata_digest: self.metadata_digest.clone(),
+            origin: self.origin.clone(),
+            pinned: None,
+        }
+    }
+
     /// Load a TeX Live package database from disk.
     ///
     /// # Errors

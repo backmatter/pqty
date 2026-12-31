@@ -528,34 +528,38 @@ fn lock_local_fixture(root: &Path, tlpdb: &Path) -> Output {
 }
 
 #[test]
-fn a_project_without_requests_is_locked_without_the_database_that_is_known() {
+fn a_paper_over_a_package_set_is_locked_without_a_network() {
     let (temporary, _) = create_fixture();
     let root = temporary.path();
-    let provided = root.join("provided.txt");
-    fs::write(&provided, "article.cls\nfoo.sty\nbar.sty\nplain.bst\n").unwrap();
     let digest = "a".repeat(64);
-    let lock = |more: &[&str]| {
+    let lock = |set: &str, more: &[&str]| {
         let mut command = pqty(root);
         // Nothing is cached, and nothing may be downloaded.
         command
-            .args(["--offline", "lock", "main.tex"])
+            .args(["--offline", "lock", "main.tex", "--output", "set.lock"])
             .args(["--tlpdb-url", "https://a.test/tlnet/tlpkg/texlive.tlpdb.xz"])
-            .args(["--tlpdb-sha256", &digest, "--output", "known.lock"])
+            .args(["--tlpdb-sha256", &digest, "--tlpdb-release", "2026"])
+            .args(["--set", &set.repeat(64)])
             .env("XDG_CACHE_HOME", root.join("empty"))
             .args(more);
-        arg_path(&mut command, "--provided", &provided);
         command.output().expect("run pqty")
     };
-    assert!(!lock(&[]).status.success());
-    let made = lock(&["--tlpdb-release", "2026"]);
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
-    let written = fs::read(root.join("known.lock")).unwrap();
-    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    let read = || -> serde_json::Value {
+        let bytes = fs::read(root.join("set.lock")).unwrap();
+        validate_json_schema(include_str!("../schemas/pqty.lock.schema.json"), &bytes);
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let output = |set: &str| {
+        let made = lock(set, &[]);
+        let error = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{error}");
+        String::from_utf8(made.stdout).unwrap()
+    };
+    assert!(output("B").contains("wrote"));
+    let written = read();
+    assert_eq!(written["set"], format!("sha256:{}", "b".repeat(64)));
     assert_eq!(written.get("closure"), None);
+    assert_eq!(written["packages"], serde_json::json!([]));
     assert_eq!(
         written["registries"][0],
         serde_json::json!({
@@ -566,84 +570,23 @@ fn a_project_without_requests_is_locked_without_the_database_that_is_known() {
             "metadata_digest": format!("sha256:{digest}"),
         })
     );
-    // Neither does a file of its own that it has from now on.
-    fs::write(root.join("own.sty"), "\\ProvidesPackage{own}\n").unwrap();
-    let main = fs::read_to_string(root.join("main.tex")).unwrap();
-    let main = main.replacen("\\usepackage", "\\usepackage{own}\n\\usepackage", 1);
-    assert!(main.contains("{own}"));
-    fs::write(root.join("main.tex"), main).unwrap();
-    let made = lock(&["--tlpdb-release", "2026"]);
+    assert!(output("b").contains("current"));
+    // A file of the project has a record, and another set is another lock.
+    fs::write(root.join("foo.sty"), "\\ProvidesPackage{foo}\n").unwrap();
+    assert!(output("b").contains("wrote"));
+    assert_eq!(read()["packages"][0]["resolved_path"], "foo.sty");
+    assert!(output("c").contains("wrote"));
+    assert_eq!(read()["set"], format!("sha256:{}", "c".repeat(64)));
+    assert!(!lock("x", &[]).status.success());
     assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
+        !lock("b", &["--require-file", "tex/foo.sty"])
+            .status
+            .success()
     );
-    assert!(
-        fs::read_to_string(root.join("known.lock"))
-            .unwrap()
-            .contains("own.sty")
-    );
-    // One that requests a file has to know who has it.
-    fs::remove_file(root.join("known.lock")).unwrap();
-    let asking = ["--tlpdb-release", "2026", "--require-file", "tex/foo.sty"];
-    assert!(!lock(&asking).status.success());
 }
 
 fn fixture_lock(root: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(root.join("pqty.lock")).unwrap()).unwrap()
-}
-
-#[test]
-fn an_engine_that_brings_packages_only_locks_what_it_lacks() {
-    let (temporary, tlpdb) = create_fixture();
-    let root = temporary.path();
-    let provided = root.join("provided.txt");
-    fs::write(&provided, "article.cls\nfoo.sty\n").unwrap();
-    let (lock, store) = (root.join("pqty.lock"), root.join("store"));
-    let run = |arguments: &[&str], paths: &[(&str, &Path)]| {
-        let mut command = pqty(root);
-        command.args(arguments);
-        for (flag, path) in paths {
-            arg_path(&mut command, flag, path);
-        }
-        arg_path(&mut command, "--store", &store);
-        run_ok(&mut command)
-    };
-    let from: [(&str, &Path); 3] = [
-        ("--tlpdb", &tlpdb),
-        ("--output", &lock),
-        ("--provided", &provided),
-    ];
-    run(&["lock", "main.tex"], &from);
-    assert_eq!(fixture_lock(root)["closure"], serde_json::Value::Null);
-    run(
-        &["install"],
-        &[("--lock", &lock), ("--out", &root.join("texmf"))],
-    );
-
-    let trace = root.join("trace.json");
-    let input =
-        |name: &str| serde_json::json!({"requested": name, "scope": "package", "optional": true});
-    let content = serde_json::json!({
-        "schema": "pqty.trace/v1", "inputs": [input("baz.sty"), input("baz.cfg")],
-    });
-    fs::write(&trace, content.to_string()).unwrap();
-    validate_json_schema(
-        include_str!("../schemas/pqty.trace.schema.json"),
-        content.to_string().as_bytes(),
-    );
-    let report = run(
-        &["converge"],
-        &[("--lock", &lock), ("--trace", &trace), ("--tlpdb", &tlpdb)],
-    );
-    validate_json_schema(
-        include_str!("../schemas/pqty.convergence.schema.json"),
-        &report.stdout,
-    );
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
-    assert_eq!(report["status"], "changed");
-    assert_eq!(report["added_providers"], serde_json::json!(["baz"]));
-    assert_eq!(report["unresolved"][0]["requested"], "baz.cfg");
 }
 
 #[test]
@@ -929,7 +872,7 @@ fn standalone_package_commands_need_no_project_and_export_only_one_file() {
 }
 
 #[test]
-fn a_local_database_can_be_queried_and_mirrored() {
+fn a_local_database_can_be_queried_and_packed() {
     let (temporary, tlpdb) = create_fixture();
     let root = temporary.path();
     let mut query = pqty(root);
@@ -942,25 +885,31 @@ fn a_local_database_can_be_queried_and_mirrored() {
         serde_json::from_slice(&run_ok(query.arg("--runtime-files")).stdout).unwrap();
     assert_eq!(owners["file_owners"]["foo.sty"], serde_json::json!(["foo"]));
 
-    let mut mirror = pqty(root);
-    mirror.args(["mirror", "--store", "store", "--output", "mirror"]);
-    arg_path(&mut mirror, "--tlpdb", &tlpdb);
-    run_ok(&mut mirror);
-    let digest = owners["metadata_digest"].as_str().unwrap();
-    let catalog = root.join(format!(
-        "mirror/catalogs/{}.json",
-        digest.strip_prefix("sha256:").unwrap()
-    ));
+    let mut set = pqty(root);
+    set.args(["set", "--store", "store", "--output", "set"]);
+    arg_path(&mut set, "--tlpdb", &tlpdb);
+    run_ok(&mut set);
+    let set = fs::read(root.join("set/set.json")).unwrap();
+    validate_json_schema(include_str!("../schemas/pqty.set.schema.json"), &set);
+    let set: serde_json::Value = serde_json::from_slice(&set).unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&fs::read(catalog).unwrap()).unwrap(),
-        owners
+        set["registries"][0]["metadata_digest"],
+        owners["metadata_digest"]
     );
-    let mut objects = fs::read_dir(root.join("mirror/public"))
-        .unwrap()
-        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
-        .collect::<Vec<_>>();
-    objects.sort();
-    assert_eq!(objects, [b"% baz", b"% foo"]);
+    let file = |digest: &str| fs::read(root.join("set/files").join(digest)).unwrap();
+    let index = file(
+        set["index"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("sha256:")
+            .unwrap(),
+    );
+    let index = pqty_set::Index::new(&index).unwrap();
+    let foo = index.find(b"foo.sty", &["tex/"]).unwrap();
+    assert_eq!(index.package(foo).name, "foo");
+    let place = index.place(foo);
+    let part = file(&hex::encode(index.part(place.part).unwrap().sha256));
+    assert_eq!(part[place.start..][..place.size], *b"% foo");
 }
 
 #[test]
@@ -976,7 +925,7 @@ fn a_local_database_replaces_the_registry_of_the_configuration() {
         for arguments in [
             &["lock", "main.tex", "--store", "store"][..],
             &["package", "--provider", "foo", "--store", "store"],
-            &["mirror", "--store", "store", "--output", "mirror"],
+            &["set", "--store", "store", "--output", "set"],
             &["registry"],
         ] {
             let mut command = Command::new(env!("CARGO_BIN_EXE_pqty"));

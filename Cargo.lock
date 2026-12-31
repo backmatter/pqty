@@ -918,6 +918,7 @@ dependencies = [
  "hex",
  "jsonschema",
  "lzma-rs",
+ "pqty-set",
  "ring",
  "serde",
  "serde_json",
@@ -939,6 +940,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "pqty-set"
+version = "0.1.14"
 
 [[package]]
 name = "proc-macro2"

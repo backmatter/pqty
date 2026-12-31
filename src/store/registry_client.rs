@@ -1,4 +1,5 @@
 //! Read a published pqty registry from an HTTPS host or a local directory.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,6 +18,9 @@ use crate::{
     PqtyError, Registry, RegistryKind, RegistryRoot, RegistrySnapshot, Release, Selection,
     SnapshotReference, TlpdbIndex, progress, validate_provider_identifier, write_creating_parent,
 };
+
+/// Some packages, and the names of their files if not all are wanted.
+type Beside = (TlpdbIndex, Option<BTreeSet<String>>);
 
 /// A snapshot, its identity for locks, and the releases a project selected.
 type Selected = (Registry, RegistrySnapshot, Vec<(Selection, Release)>);
@@ -253,6 +257,46 @@ impl RegistryClient {
             self.offline,
             self.allow_insecure,
         )
+    }
+
+    /// Every package that `texlive` lacks and that everybody may pass on: the
+    /// current releases, and then the older ones with files that no current one
+    /// has, and these files.
+    pub(crate) fn beside(
+        &self,
+        texlive: &TlpdbIndex,
+        snapshot: Option<&str>,
+    ) -> Result<Vec<Beside>, PqtyError> {
+        let (_, document) = self.open_scope(snapshot, Scope::Community)?;
+        let is_wanted = |request: &PackageRequest| -> Result<bool, PqtyError> {
+            let is_new = !texlive.packages.contains_key(&request.name);
+            Ok(is_new && self.release(&document, request)?.is_redistributable())
+        };
+        let mut current = Vec::new();
+        for name in document.packages.keys() {
+            let request = PackageRequest::parse(name)?;
+            if is_wanted(&request)? {
+                current.push(request);
+            }
+        }
+        let mut older = BTreeMap::<&str, BTreeSet<String>>::new();
+        for (file, requests) in &document.superseded {
+            if let Some(request) = requests.last() {
+                older.entry(request).or_default().insert(file.clone());
+            }
+        }
+        let mut found = vec![(current, None)];
+        for (request, files) in older {
+            let request = PackageRequest::parse(request)?;
+            if is_wanted(&request)? {
+                found.push((vec![request], Some(files)));
+            }
+        }
+        let load = |(requests, files): (Vec<_>, _)| {
+            let index = self.load_over(texlive.emptied(), snapshot, &requests)?;
+            Ok((index, files))
+        };
+        found.into_iter().map(load).collect()
     }
 
     fn select(

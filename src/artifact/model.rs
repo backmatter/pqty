@@ -34,6 +34,10 @@ pub struct LockFile {
     /// Pinned package registries/snapshots. Empty until a resolver runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registries: Vec<Registry>,
+    /// The package set of the engine, by the SHA-256 of its index. It has all
+    /// packages that the closure does not name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
     /// Releases the project selected explicitly from a pqty registry
     /// (`pqty.lock/v2` only). They are resolution inputs: they admit packages
     /// from outside the TeX distribution and override the snapshot's release.
@@ -578,11 +582,6 @@ pub struct ObservedInput {
     /// Optional engine-neutral resource category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ResourceKind>,
-    /// Whether the renderer works without this file. It has only looked for
-    /// it, so a request without a provider does not keep the trace from
-    /// converging.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub optional: bool,
 }
 
 /// Ownership boundary assigned to an observed renderer input.

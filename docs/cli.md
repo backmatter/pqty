@@ -97,7 +97,7 @@ pqty lock main.tex --remote 2026-07-26 --package neurips@2025
 
 Locks with registry packages use
 [`pqty.lock/v2`](lockfile-schema.md#pqtylockv2). `package` accepts `--package`
-in the same way. `mirror` and `registry --runtime-files` serve TeX Live
+in the same way. `set` and `registry --runtime-files` serve TeX Live
 packages only.
 
 pqty accepts the index only with a valid signature and refuses to choose
@@ -271,14 +271,15 @@ them, and writes an exact lock.
 | `--require-provider <NAME>` | Add a TeX Live provider requirement. May be repeated. |
 | `--require-language <NAME>` | Add complete explicit `AddHyphen` language inputs. May be repeated. |
 | `--tlpdb-sha256 <DIGEST>` | Require the SHA-256 digest of the decompressed registry metadata. The optional `sha256:` prefix is accepted. |
-| `--tlpdb-release <RELEASE>` | TeX Live release of that metadata, such as `2026`. Needs `--tlpdb-url` and `--tlpdb-sha256`. The lock of a project that requests nothing from the registry is then made without downloading it. |
+| `--tlpdb-release <RELEASE>` | TeX Live release of that metadata, such as `2026`. Needs `--tlpdb-url` and `--tlpdb-sha256`. |
+| `--set <DIGEST>` | SHA-256 of the index of the [package set](package-set.md) that the engine has. Needs `--tlpdb-release`. |
 | `--store <PATH>` | Override the content-addressed store directory. |
 | `-o`, `--output <PATH>` | Lock output path. The default is `pqty.lock`. |
-| `--provided <FILE>` | File with the names of all files that the engine brings itself, one per line. The lock leaves out what the project requests of them. |
 
-Some engines bring most packages and fonts with them. With `--provided`, the
-lock then has only the packages that the engine lacks, which can be none.
-`pqty converge` adds those that the engine asks for while it runs.
+With `--set`, the set answers all requests of the paper. The lock then names the
+set, and has only the packages that the project selects in `[packages]` or with
+`--package`. pqty reads no TeX Live metadata for this, and without selected
+packages it needs no network.
 
 `lock` can refresh source records in an unchanged exact lock without fetching
 its already verified package closure again.
@@ -584,13 +585,13 @@ The separate
 converts recorder output from kpathsea-based engines into `pqty.trace/v1`; its
 guide documents the adapter CLI, root classification, and portable paths.
 
-### Complete immutable package mirror
+### Package sets
 
-`pqty mirror --remote YYYY-MM-DD --tlpdb-sha256 sha256:HEX --store STORE --output ROOT`
-prepares and publishes all runtime providers serially. Registry and offline
-selection follow `package`; local `--tlpdb` or explicit `--tlpdb-url` are also
-supported. See [publication layout and completion semantics](package-serving.md#complete-publication-before-serving).
-Capabilities v1 advertises this command as `package_mirror: true`.
+`pqty set --remote YYYY-MM-DD --tlpdb-sha256 sha256:HEX --store STORE --output ROOT`
+packs all packages and fonts of a TeX Live date into one [package set](package-set.md).
+Registry and offline selection follow `package`; local `--tlpdb` or explicit
+`--tlpdb-url` are also supported.
+Capabilities v1 advertises this command as `package_set: true`.
 
 Package-container downloads make at most three attempts per checked source for
 transient connection/body-read failures, timeouts, and HTTP 408, 429, 500, 502,

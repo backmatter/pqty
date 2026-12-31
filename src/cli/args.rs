@@ -172,8 +172,8 @@ pub(super) enum Command {
     },
     /// Prepare one provider for lazy clients, without reading project sources.
     Package(PackageArgs),
-    /// Publish all runtime packages before serving requests (no project required).
-    Mirror(MirrorArgs),
+    /// Pack all packages and fonts of a TeX Live date into one package set.
+    Set(SetArgs),
     /// Atomically export one prepared package file for immutable hosting.
     PackageFile(PackageFileArgs),
     /// Export verified package file hashes and sizes, without installing a tree.
@@ -290,7 +290,7 @@ pub(super) struct PackageArgs {
 }
 
 #[derive(Debug, Args)]
-pub(super) struct MirrorArgs {
+pub(super) struct SetArgs {
     #[arg(long, conflicts_with = "tlpdb_url")]
     pub(super) tlpdb: Option<PathBuf>,
     #[arg(long, conflicts_with = "tlpdb")]
@@ -301,7 +301,7 @@ pub(super) struct MirrorArgs {
     pub(super) tlpdb_sha256: Option<String>,
     #[arg(long)]
     pub(super) store: Option<PathBuf>,
-    /// Root for public objects, provider manifests and completion catalogs.
+    /// Directory for the index, the parts and `set.json`.
     #[arg(short, long)]
     pub(super) output: PathBuf,
 }
@@ -445,20 +445,34 @@ pub(super) struct LockArgs {
     /// Expected SHA-256 of the decompressed tlpdb metadata.
     #[arg(long)]
     pub(super) tlpdb_sha256: Option<String>,
-    /// TeX Live release that this metadata is of, such as `2026`. The lock of a
-    /// project that requests nothing from it is then made without the metadata.
+    /// TeX Live release that this metadata is of, such as `2026`.
     #[arg(long, requires_all = ["tlpdb_url", "tlpdb_sha256"])]
     pub(super) tlpdb_release: Option<String>,
+    /// SHA-256 of the index of the package set that the engine has. The lock
+    /// names the set and only has the packages that the project selects itself.
+    #[arg(
+        long,
+        value_name = "DIGEST",
+        value_parser = set_digest,
+        requires = "tlpdb_release",
+        conflicts_with_all = ["required_files", "required_providers", "required_languages"]
+    )]
+    pub(super) set: Option<String>,
     /// Content-addressable store directory. Defaults to the user cache dir.
     #[arg(long)]
     pub(super) store: Option<PathBuf>,
     /// Lockfile output path.
     #[arg(short, long, default_value = "pqty.lock")]
     pub(super) output: PathBuf,
-    /// File with the names of all files that the engine brings itself, one per
-    /// line. The lock leaves out what the project requests of them.
-    #[arg(long, value_name = "FILE")]
-    pub(super) provided: Option<PathBuf>,
+}
+
+/// A SHA-256 as a lock has it.
+fn set_digest(text: &str) -> Result<String, String> {
+    let hex = text.strip_prefix("sha256:").unwrap_or(text);
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("this is no SHA-256".to_string());
+    }
+    Ok(format!("sha256:{}", hex.to_ascii_lowercase()))
 }
 
 #[derive(Debug, Args)]

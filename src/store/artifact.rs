@@ -12,7 +12,7 @@ use super::container::{
 use super::http::RETRY_BACKOFF;
 use crate::{
     Artifact, ArtifactFormat, MAX_ARCHIVE_ENTRY_BYTES, PqtyError, normalize_runfile, progress,
-    publish_verifiable_file, temporary_file,
+    publish_replaceable_file, temporary_file,
 };
 
 /// How release artifacts are fetched and cached.
@@ -320,7 +320,7 @@ fn copy_local(
         artifact.size,
         false,
     )?;
-    publish_verifiable_file(file, cache_path)
+    publish_replaceable_file(file, cache_path)
 }
 
 /// The path of a `file://` URL, which only a registry read from a local
