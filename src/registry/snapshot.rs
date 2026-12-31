@@ -331,6 +331,16 @@ impl PackageHistory {
 }
 
 impl Release {
+    /// Whether the license allows everybody to pass on all files. The registry
+    /// has a copy of each such download at an address of its own.
+    pub(crate) fn is_redistributable(&self) -> bool {
+        let has_copy = |artifact: &Artifact| {
+            let mut urls = artifact.urls.iter();
+            urls.any(|url| url.starts_with("objects/"))
+        };
+        !self.artifacts.is_empty() && self.artifacts.iter().all(has_copy)
+    }
+
     /// SHA-256 over compact JSON with sorted object keys.
     ///
     /// # Errors

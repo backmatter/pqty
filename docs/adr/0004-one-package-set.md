@@ -22,9 +22,11 @@ can still be looked for in the network. That happened to every BibTeX style.
 pqty owns all packages and fonts. It makes one **package set** from one TeX Live
 date and one registry snapshot, and everything reads that set.
 
-- **Contents.** All runtime files of TeX Live, about 4.3 GB, and the current
-  releases of the registry. There is no selection by size or by name, so a file
-  that the set lacks is one that nobody has. Nothing asks a network for it.
+- **Contents.** All runtime files of TeX Live, about 4.3 GB, and the releases of
+  the registry that everybody may pass on. There is no selection by size or by
+  name, so nothing asks a network for a file that a package of that date has. The
+  only others are in the registry: styles without a license to pass them on, and
+  newer ones. pqty names their package for a missing file, and the lock selects it.
 - **Form.** An index, and parts with the SHA-256 of their contents as names. The
   index has the name, directory, place and package of every file. A part has the
   files of one directory or a few, so that a paper needs few requests.
@@ -55,8 +57,6 @@ has every file.
   once per date, and not again for every version of an engine.
 - `pqty lock --set` replaces `--provided`. Optional trace inputs and `pqty mirror`
   lose their only users and are removed.
-- A style that the registry gets after the date of the set is not found by itself.
-  A project has to select it.
 - Shipout alone has no packages. It runs through texe, or with an installed
   TeX Live.
 - Engines from TeX Live, such as pdfLaTeX, take their packages from the same set,

@@ -259,19 +259,26 @@ impl RegistryClient {
         )
     }
 
-    /// Every package that `texlive` lacks: the current releases, and then the
-    /// older ones with files that no current one has, and these files.
+    /// Every package that `texlive` lacks and that everybody may pass on: the
+    /// current releases, and then the older ones with files that no current one
+    /// has, and these files.
     pub(crate) fn beside(
         &self,
         texlive: &TlpdbIndex,
         snapshot: Option<&str>,
     ) -> Result<Vec<Beside>, PqtyError> {
         let (_, document) = self.open_scope(snapshot, Scope::Community)?;
-        let is_new = |request: &PackageRequest| !texlive.packages.contains_key(&request.name);
-        let current = document.packages.keys();
-        let current = current.map(|name| PackageRequest::parse(name));
-        let mut current = current.collect::<Result<Vec<_>, _>>()?;
-        current.retain(is_new);
+        let is_wanted = |request: &PackageRequest| -> Result<bool, PqtyError> {
+            let is_new = !texlive.packages.contains_key(&request.name);
+            Ok(is_new && self.release(&document, request)?.is_redistributable())
+        };
+        let mut current = Vec::new();
+        for name in document.packages.keys() {
+            let request = PackageRequest::parse(name)?;
+            if is_wanted(&request)? {
+                current.push(request);
+            }
+        }
         let mut older = BTreeMap::<&str, BTreeSet<String>>::new();
         for (file, requests) in &document.superseded {
             if let Some(request) = requests.last() {
@@ -281,7 +288,7 @@ impl RegistryClient {
         let mut found = vec![(current, None)];
         for (request, files) in older {
             let request = PackageRequest::parse(request)?;
-            if is_new(&request) {
+            if is_wanted(&request)? {
                 found.push((vec![request], Some(files)));
             }
         }

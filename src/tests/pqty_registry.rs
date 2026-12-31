@@ -846,6 +846,20 @@ fn tampered_unsigned_and_outdated_indexes_are_refused() {
 }
 
 #[test]
+fn a_set_only_gets_packages_that_everybody_may_pass_on() {
+    let fixture = Fixture::new();
+    let texlive = TlpdbIndex::parse(&fixture.tlpdb, Path::new("texlive.tlpdb"));
+    fixture.publish(SNAPSHOT).unwrap();
+    // Not `fork`, and not the older version of `venue`.
+    let beside = fixture.client().beside(&texlive, None).unwrap();
+    assert_eq!(beside.len(), 1);
+    let (index, only) = &beside[0];
+    let files: Vec<_> = index.runtime_file_owners().into_keys().collect();
+    assert_eq!(files, ["tex/latex/venue/venue_2026.sty", "venue_2026.sty"]);
+    assert_eq!(*only, None);
+}
+
+#[test]
 fn registry_packages_can_join_a_texlive_database() {
     let mut fixture = Fixture::new();
     fixture.publish(SNAPSHOT).unwrap();
