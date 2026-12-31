@@ -46,21 +46,34 @@ tar --create --directory ROOT --sort=name --owner=0 --group=0 --mtime=@0 \
 
 ## Index
 
-All numbers are little-endian and unsigned, and have 32 bits unless noted.
+Everybody who builds a paper needs the index first, so it is made to be small when
+it is compressed: 1.3 MB for a whole TeX Live, of which 0.7 MB are the digests of the
+parts. It has columns, one after the other, and nothing that follows from others.
+All numbers are little-endian and unsigned.
 
-| Part | Contents |
+| Column | Contents |
 | --- | --- |
-| Header | `pqtyset` and the version of the format, 1, in one byte; the numbers of files, parts and packages |
-| Names | for each file, where its name and its directory are in the text |
-| Places | for each file, its part, the first byte there, and its size |
-| Parts | for each part, its size and its SHA-256 |
-| Packages | for each package, where its name and its version are in the text |
+| Header | `pqtyset` and the version of the format, 1, in one byte; the numbers of files, parts, directories and packages in 32 bits each |
+| Digests | for each part, its SHA-256 |
+| Counts | for each part, the number of its files in 32 bits |
+| Sizes | the size of each file in 32 bits: first the lowest bytes of all of them, and the highest ones last |
 | Owners | for each file, the number of its package in 16 bits |
-| Text | strings of up to 255 bytes with their length in one byte before them |
+| Homes | for each file, the number of its directory in 16 bits |
+| Names | the names of the files, as a list of texts |
+| Directories | the directories, each with `/` at its end, as a list of texts |
+| Packages | the names of the packages, as a list of texts, and then their versions |
 
-Files are in the order of the bytes of their names. Of files with the same name,
-those that LaTeX looks for come first: `tex/latex`, `tex/generic` and so on, as
-`pqty_set::order` lists them. A directory ends with `/`.
+**Two orders.** Names and homes are in the order of the bytes of the names. Of files
+with the same name, those that LaTeX looks for come first: `tex/latex`,
+`tex/generic` and so on, as `pqty_set::order` lists them. Sizes and owners are in the
+order in which the parts have the files, by directory and then by name. The place of a
+file there is the number of files in earlier directories, plus those in its own that
+come before it. Its first byte is the sum of the sizes before it in its part.
+
+**A list of texts** has for each text the number of bytes that it shares with the
+beginning of the one before, then for each text the number of its other bytes, in 8
+bits each, and then all of these other bytes. Each sixteenth text shares nothing, so
+that a search can begin there. A text has up to 255 bytes.
 
 A reader refuses an index with another version. It checks the index and each part
 against their SHA-256 before use, and an index without a known SHA-256 with

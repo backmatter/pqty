@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use pqty_set::{Entry, Package, Part, Place};
+use pqty_set::{Entry, Package, Place};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -306,21 +306,21 @@ fn write_parts(
     store: &Path,
     directory: &Path,
 ) -> Result<(Vec<u8>, usize), PqtyError> {
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort_by_key(|(path, _)| pqty_set::split(path));
     let sizes: Vec<_> = files
         .iter()
-        .map(|(path, file)| (path.clone(), file.contents.size()))
+        .map(|(path, file)| ((*path).clone(), file.contents.size()))
         .collect();
-    let found: Vec<_> = files.values().collect();
     let layout = pqty_set::layout(&sizes);
     let write_part = |range: &Range<usize>| {
         let mut bytes = Vec::new();
-        for file in &found[range.clone()] {
+        for (_, file) in &files[range.clone()] {
             file.contents.append_to(&mut bytes, store)?;
         }
-        let sha256 = Sha256::digest(&bytes).into();
+        let sha256: [u8; 32] = Sha256::digest(&bytes).into();
         write_file(directory, &sha256, &bytes)?;
-        let size = bytes.len();
-        Ok(Part { size, sha256 })
+        Ok(sha256)
     };
     let parts = together(&layout, write_part)?;
     let mut entries = Vec::with_capacity(files.len());
@@ -328,6 +328,7 @@ fn write_parts(
         let mut start = 0;
         for at in range {
             let (path, size) = &sizes[at];
+            let (_, file) = files[at];
             let entry = Entry {
                 path: path.clone(),
                 place: Place {
@@ -335,9 +336,9 @@ fn write_parts(
                     start,
                     size: *size,
                 },
-                package: found[at].package,
+                package: file.package,
             };
-            entries.push((found[at].source, entry));
+            entries.push((file.source, entry));
             start += size;
         }
     }
@@ -348,7 +349,10 @@ fn write_parts(
     let entries: Vec<_> = entries.into_iter().map(|(_, entry)| entry).collect();
     let packages: Vec<_> = packages
         .iter()
-        .map(|(name, version)| Package { name, version })
+        .map(|(name, version)| Package {
+            name: name.clone(),
+            version: version.clone(),
+        })
         .collect();
     let index = pqty_set::write(&entries, &parts, &packages)
         .ok_or_else(|| PqtyError::usage("the packages do not fit into a set"))?;
@@ -441,7 +445,7 @@ runfiles size=1
  RELOC/tex/latex/conference/new.sty
 ";
 
-    fn read<'a>(output: &Path, index: &'a Index<'a>, name: &str) -> (String, &'a str) {
+    fn read(output: &Path, index: &Index<'_>, name: &str) -> (String, String) {
         let file = index.find(name.as_bytes(), &["tex/", "fonts/"]).unwrap();
         let Place { part, start, size } = index.place(file);
         let part = hex::encode(index.part(part).unwrap().sha256);
@@ -497,17 +501,18 @@ runfiles size=1
         let place = output.join("files").join(name);
         let bytes = fs::read(&place).unwrap();
         let read_index = Index::new(&bytes).unwrap();
+        assert!(read_index.is_sound());
         assert_eq!(read_index.len(), set.files);
         let file = |name| read(&output, &read_index, name);
-        assert_eq!(file("a.sty"), ("same bytes".into(), "demo"));
-        assert_eq!(file("old.sty"), ("conference".into(), "conference"));
+        assert_eq!(file("a.sty"), ("same bytes".into(), "demo".into()));
+        assert_eq!(file("old.sty"), ("conference".into(), "conference".into()));
         assert_eq!(read_index.find(b"new.sty", &["tex/"]), None);
         assert_eq!(
             file("pdftex.map"),
-            ("demo Demo <demo.pfb\n".into(), OWN_PACKAGE)
+            ("demo Demo <demo.pfb\n".into(), OWN_PACKAGE.into())
         );
         let languages = "english hyphen.tex\npolish loadhyph-pl.tex\n=pl\n";
-        assert_eq!(file("language.dat"), (languages.into(), OWN_PACKAGE));
+        assert_eq!(file("language.dat"), (languages.into(), OWN_PACKAGE.into()));
 
         // Another run repairs what is damaged, and makes the same set.
         fs::write(&place, b"bad").unwrap();
