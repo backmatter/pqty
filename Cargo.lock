@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "pqty"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "pqty-fls"
-version = "0.1.14"
+version = "0.1.15"
 dependencies = [
  "clap",
  "serde",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "pqty-set"
-version = "0.1.14"
+version = "0.1.15"
 
 [[package]]
 name = "proc-macro2"
