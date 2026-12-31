@@ -6,7 +6,7 @@
 //! reads nothing else, so it works in an engine without a disk or a network.
 //!
 //! Everybody who builds a paper needs the index first, so it is made to be small
-//! when it is compressed. After [`MAGIC`] and the counts of [`Counts`], it has
+//! when it is compressed. After [`MAGIC`] and the four counts, it has
 //! these columns, one after the other. Numbers have their lowest byte first.
 //!
 //! 1. The SHA-256 of each part, so that a host finds them without a search.
@@ -16,7 +16,7 @@
 //!    byte of all sizes, and the fourth one the highest.
 //! 4. The number of the package of each file, in 2 bytes, in the same order.
 //! 5. The number of the directory of each file, in 2 bytes, in the order of 6.
-//! 6. The names of the files, in order, as a [list of texts](names).
+//! 6. The names of the files, in order, as a list of texts.
 //! 7. The directories, in order, as a list of texts.
 //! 8. The names of the packages and their versions, as two lists of texts.
 //!
