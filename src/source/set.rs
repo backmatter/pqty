@@ -47,6 +47,6 @@ mod tests {
         assert_eq!(lock.bibliographies.len(), 1);
         assert_eq!(lock.bibliographies[0].name, "own");
         assert!(lock.graphics.is_empty());
-        assert_eq!(lock.sources.len(), 2);
+        assert_eq!(lock.sources.len(), 4);
     }
 }

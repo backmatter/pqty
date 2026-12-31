@@ -23,7 +23,7 @@ jobs:
         uses: backmatter/.github/release/verify@4d3d92729aa74596c39aa181747034574771a2fb
         with:
           package: pqty
-          crates: pqty-fls pqty
+          crates: pqty-set pqty-fls pqty
 
   # Does not wait for the verification. Publishing waits for both.
   archives:
@@ -169,7 +169,7 @@ jobs:
       - name: Publish crates
         uses: backmatter/.github/release/crates@4d3d92729aa74596c39aa181747034574771a2fb
         with:
-          crates: pqty-fls pqty
+          crates: pqty-set pqty-fls pqty
 
   github-release:
     name: Publish GitHub release
