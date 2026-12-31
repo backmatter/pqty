@@ -174,7 +174,7 @@ pub(crate) fn in_parallel<I: Sync, T: Send>(
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-fn cargo() -> Command {
+pub(crate) fn cargo() -> Command {
     let mut command =
         Command::new(std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo")));
     // `cargo xtask` describes the xtask package in these. Build scripts such as

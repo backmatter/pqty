@@ -39,10 +39,12 @@ A build that needs the whole set, such as that of an engine, gets it faster in o
 archive. `set.json` and the index come first in it.
 
 ```sh
-index=$(jq --raw-output '.index | ltrimstr("sha256:")' ROOT/set.json)
-tar --create --directory ROOT --sort=name --owner=0 --group=0 --mtime=@0 \
-  set.json "files/$index" files | zstd -15 --long=27 --threads=0 -o SET.tar.zst
+cargo xtask set archive ROOT SET.tar.zst
 ```
+
+`cargo xtask set TEXLIVE-DATE REGISTRY-DATE` makes the set as well, in `target/sets`.
+It needs `tar`, `zstd` and about 15 GB. The [releases](https://github.com/backmatter/pqty/releases)
+have the file as `set-TEXLIVE-DATE.tar.zst`, under a tag of the same name.
 
 ## Index
 

@@ -76,6 +76,13 @@ pdfLaTeX, XeLaTeX, LuaLaTeX, and BibTeX, and downloads packages on first use.
 `cargo xtask registry upstream` lists entries whose authors have published
 something newer, or whose downloads changed or disappeared.
 
+## Releasing a package set
+
+`cargo xtask set TEXLIVE-DATE REGISTRY-DATE` makes the [package set](docs/package-set.md)
+that Shipout, texe and Citet share. Publish `target/sets/set-DATE.tar.zst` as the release
+`set-DATE`, not as the latest one, with the two SHA-256 that the command prints in its
+text. Shipout pins this file, and texe and Citet get the set with their next Shipout.
+
 ## Releasing to texe
 
 texe pins an exact pqty revision. After a pqty release, bump that pin in texe
