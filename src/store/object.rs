@@ -226,7 +226,7 @@ fn write_materialization_record(record: &Path, provider_hex: &str) -> Result<(),
     fs::create_dir_all(parent).map_err(PqtyError::io(parent))?;
     let mut file = temporary_file(record, "record")?;
     writeln!(file, "{provider_hex}").map_err(PqtyError::io(file.path()))?;
-    crate::publish_verifiable_file(file, record)
+    crate::publish_replaceable_file(file, record)
 }
 
 /// Where the store records which provider manifest one checksummed container

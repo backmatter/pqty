@@ -17,7 +17,7 @@ use super::{
 use crate::registry::FontMapKind;
 use crate::{
     IndexPackage, PackageByteSource, PackageRegistry as _, PqtyError, Registry, TlpdbIndex,
-    atomic_write, publish_verifiable_file, temporary_file,
+    atomic_write, publish_replaceable_file, temporary_file,
 };
 
 /// Schema of the document that names a package set.
@@ -401,7 +401,7 @@ fn write_file(directory: &Path, sha256: &[u8; 32], bytes: &[u8]) -> Result<(), P
     }
     let mut pending = temporary_file(&path, "set-part")?;
     std::io::Write::write_all(&mut pending, bytes).map_err(PqtyError::io(&path))?;
-    publish_verifiable_file(pending, &path)
+    publish_replaceable_file(pending, &path)
 }
 
 #[cfg(test)]

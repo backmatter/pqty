@@ -687,7 +687,7 @@ fn publish_refreshed_lock(lock: &LockFile, output: &Path) -> Result<(), PqtyErro
     if serde_json::to_vec(&lock)? == serde_json::to_vec(&read_lock(output)?)? {
         println!("current {}", output.display());
     } else {
-        write_lock(output, lock)?;
+        crate::refresh_lock(output, lock)?;
         println!("refreshed {}", output.display());
     }
     Ok(())

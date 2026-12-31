@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256, Sha512};
 
 use crate::{
     DEFAULT_TLNET, MAX_CONTAINER_COMPRESSED_BYTES, PackageByteSource, PqtyError, lowercase_hex,
-    progress, publish_verifiable_file, temporary_file, validate_provider_identifier,
+    progress, publish_replaceable_file, temporary_file, validate_provider_identifier,
 };
 
 pub(super) struct ContainerRequest<'a> {
@@ -288,7 +288,7 @@ pub(super) fn fetch_verified_container(
         retryable: reader.retryable,
         answered: true,
     })?;
-    publish_verifiable_file(file, cache_path)?;
+    publish_replaceable_file(file, cache_path)?;
     progress::download_complete(
         progress::DownloadCategory::Packages,
         provider,
