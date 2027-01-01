@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --locked --package xtask --"
+
+# A new Windows computer does not have the C runtime of Microsoft.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
