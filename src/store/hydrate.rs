@@ -516,8 +516,7 @@ fn named_file_requests(command: &ParsedCommand) -> Vec<(String, &'static [&'stat
         "IfFileExists" | "InputIfFileExists" => command
             .required
             .first()
-            .map(|name| vec![(name.clone(), &[][..])])
-            .unwrap_or_default(),
+            .map_or_default(|name| vec![(name.clone(), &[][..])]),
         name => beamer_theme_prefix(name).map_or_else(Vec::new, |prefix| {
             command
                 .required

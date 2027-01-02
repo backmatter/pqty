@@ -383,8 +383,7 @@ pub(super) fn parse_add_hyphen(action: &str) -> Result<Option<HyphenationDeclara
     let synonyms = fields
         .remove("synonyms")
         .filter(|s| !s.is_empty())
-        .map(|s| s.split(',').map(str::to_string).collect::<BTreeSet<_>>())
-        .unwrap_or_default();
+        .map_or_default(|s| s.split(',').map(str::to_string).collect::<BTreeSet<_>>());
     for synonym in &synonyms {
         validate_language_name(synonym)?;
     }
