@@ -165,15 +165,12 @@ fn provider_did_not_satisfy(
 ) -> UnresolvedTraceInput {
     let lookup = trace_provider_candidates(index, &input);
     let candidate = lookup.as_ref().map(|(candidate, _, _)| candidate.clone());
-    let candidates = lookup
-        .as_ref()
-        .map(|(_, _, providers)| {
-            providers
-                .iter()
-                .map(|provider| (*provider).to_string())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let candidates = lookup.as_ref().map_or_default(|(_, _, providers)| {
+        providers
+            .iter()
+            .map(|provider| (*provider).to_string())
+            .collect::<Vec<_>>()
+    });
     let provider = (candidates.len() == 1).then(|| candidates[0].clone());
     UnresolvedTraceInput {
         input,

@@ -105,8 +105,7 @@ pub(super) fn materialize_provider(
 ) -> Result<ProviderMaterialization, PqtyError> {
     let runfiles = index
         .package(provider)
-        .map(|meta| meta.runfiles.clone())
-        .unwrap_or_default();
+        .map_or_default(|meta| meta.runfiles.clone());
     let release = index.release(provider);
     let source = source.of_provider(release.is_some());
     let artifacts = release.map_or(&[][..], |release| release.artifacts.as_slice());

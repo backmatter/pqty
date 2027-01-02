@@ -269,8 +269,7 @@ pub(super) fn info(selection: &RegistrySelection, name: &str) -> Result<(), Pqty
     let results = client
         .compatibility(snapshot)
         .and_then(|value| serde_json::from_value::<Compatibility>(value).ok())
-        .map(|results| results.of(&request.name))
-        .unwrap_or_default();
+        .map_or_default(|results| results.of(&request.name));
     if !results.is_empty() {
         println!("build results with snapshot {snapshot}:");
         for result in results {

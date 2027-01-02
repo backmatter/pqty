@@ -268,8 +268,7 @@ pub(crate) fn expand_dependencies(
     while let Some(provider) = queue.pop_front() {
         let dependencies = closure
             .get(&provider)
-            .map(|entry| entry.dependencies.clone())
-            .unwrap_or_default();
+            .map_or_default(|entry| entry.dependencies.clone());
         for dependency in dependencies {
             // Binary-only, collection, and installation providers stay outside
             // the package-data closure.

@@ -5,9 +5,8 @@ resolver = "3"
 [workspace.package]
 version = "0.1.16"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 license = "MIT"
-homepage = "https://github.com/backmatter/pqty"
 repository = "https://github.com/backmatter/pqty"
 
 [workspace.lints.rust]
@@ -23,7 +22,6 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 description = "Engine-independent dependency and environment manager for LaTeX"
 readme = "README.md"
@@ -59,14 +57,14 @@ ureq = "3"
 url = "2"
 lzma-rs = "0.3"
 tar = "0.4"
-flate2 = "1.1"
+flate2 = "1.2"
 toml = "1"
 tempfile = "3.27"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 toml_edit = "0.25"
 
 [dev-dependencies]
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 
 [lints]
 workspace = true

@@ -153,8 +153,8 @@ impl<'a> Names<'a> {
     pub(crate) fn are_sound(&self, order: impl Fn(&[u8], &[u8]) -> bool) -> bool {
         let mut reader = self.run(0);
         let mut last = Text::EMPTY;
-        for at in 0..self.len() {
-            if at % RUN == 0 && self.shared[at] != 0 {
+        for (at, &shared) in self.shared.iter().enumerate() {
+            if at % RUN == 0 && shared != 0 {
                 return false;
             }
             let Some(text) = reader.next() else {
